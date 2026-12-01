@@ -2,7 +2,7 @@
 // SOMENTE LEITURA: nunca envia mensagens. Mantém uma conexão por número cadastrado no painel e grava
 // entradas/saídas no mesmo SQLite do AK Workspace. O QR Code de cada número é guardado no banco e
 // exibido no painel (/apps/grupos/), sem precisar de terminal.
-import makeWASocket, {useMultiFileAuthState, DisconnectReason} from '@whiskeysockets/baileys';
+import makeWASocket, {useMultiFileAuthState, DisconnectReason, fetchLatestWaWebVersion} from '@whiskeysockets/baileys';
 import QRCode from 'qrcode';
 import pino from 'pino';
 import {DatabaseSync} from 'node:sqlite';
@@ -55,11 +55,29 @@ async function syncAll(session) {
   log(`[conta ${session.id}] sincronizado: ${groups.length} grupos`);
 }
 
+// O WhatsApp recusa (código 405) versões antigas do cliente. A versão embutida no Baileys envelhece,
+// então buscamos a atual (guardada por 6 h). Se a busca falhar, vale a embutida.
+let waVersion = null, waVersionAt = 0;
+async function currentWaVersion() {
+  if (waVersion && Date.now() - waVersionAt < 6 * 3600000) return waVersion;
+  try {
+    const {version, isLatest} = await fetchLatestWaWebVersion({});
+    if (isLatest && Array.isArray(version)) {
+      if (String(version) !== String(waVersion)) log('versão do WhatsApp Web:', version.join('.'));
+      waVersion = version; waVersionAt = Date.now();
+      return waVersion;
+    }
+  } catch (e) { log('não consegui buscar a versão do WhatsApp Web:', e.message); }
+  return waVersion || undefined; // undefined = usa a embutida
+}
+
 async function connect(session) {
   if (session.stopped) return;
   const mine = ++session.generation;
   const {state, saveCreds} = await useMultiFileAuthState(authDir(session.id));
+  const version = await currentWaVersion();
   const sock = makeWASocket({
+    ...(version ? {version} : {}),
     auth: state,
     logger: pino({level: 'silent'}),
     markOnlineOnConnect: false, // não aparecer "online" para os contatos
