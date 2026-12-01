@@ -1,3 +1,4 @@
+import {createCampaignHealth} from './health.mjs';
 import {createAccountActivity} from './account-activity.mjs';
 import {createPushReport} from './push.mjs';
 import {createWhatsAppReport} from './whatsapp.mjs';
@@ -110,6 +111,7 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
   db.prepare("UPDATE roi_runs SET status='done',result=?,progress='Concluído',finished=? WHERE id=?").run(JSON.stringify(stored),new Date().toISOString(),run);warehouse.putMeta('last_collection',{at:new Date().toISOString(),run,complete:result.data_coverage.complete,stale:result.data_coverage.stale_days>0});return {complete:result.data_coverage.complete&&!result.data_coverage.stale_days&&!fxError&&!catalogError};
  }
  const placements=createPlacements(db,{google,admanager,catalog,settings:()=>defaults(warehouse.meta('catalog')||{accounts:[],networks:[]}),warehouse,loadRates:rates,autoSync:()=>automations().placements,isBusy:()=>active,baseline:({account,campaign,start,end})=>{const result=databaseReport({start,end,...defaults(warehouse.meta('catalog')||{accounts:[],networks:[]})}).result,rows=result.rows.filter(r=>r.account===account&&r.campaign===campaign);return {revenue:result.data_coverage.complete&&!result.data_coverage.stale_days&&rows.length&&rows.every(r=>r.revenue!=null&&!r.ambiguous)?rows.reduce((s,r)=>s+(r.gross_revenue??r.revenue),0):null,deductions:deductions.read(),deduction_days:rows.flatMap(r=>r.deduction_days||[])};}});
+ const health=createCampaignHealth(storage,{context:()=>({catalog:warehouse.meta('catalog')||{accounts:[],networks:[]},scope:defaults(warehouse.meta('catalog')||{accounts:[],networks:[]}),revision:warehouse.revision()}),report:scope=>databaseReport(scope).result,changes:campaignChanges.list});
  const analysis=createCampaignAnalysis(storage,{catalog,scope:()=>defaults(warehouse.meta('catalog')||{accounts:[],networks:[]}),report:scope=>databaseReport(scope).result,changes:campaignChanges.list,autoEnabled:()=>automations().analysis,isBusy:()=>active,...(generateAnalysis?{generate:generateAnalysis}:{})});
  const scheduler=createROIScheduler({enabled:()=>{const {ads,gam}=automations();return ads||gam;},reviewHistory:()=>automations().history,read:()=>warehouse.meta('auto_sync'),write:value=>warehouse.putMeta('auto_sync',value),isBusy:()=>active,day:today,run:async range=>{
   const data=warehouse.meta('catalog')||{accounts:[],networks:[]},selected=defaults(data),settings=automations();
@@ -190,6 +192,8 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
    }
    if(user?.role==='reader')return await readOnly(request,user);
    if(method==='GET'){
+    if(path==='/health'){if(user?.role!=='admin')return authJSON({error:'Acesso exclusivo do administrador.'},403);return authJSON({configuration:await health.configuration(),history:health.history(),running:health.history().find(r=>r.status==='running')||null});}
+    if(path==='/health/run'){if(user?.role!=='admin')return authJSON({error:'Acesso exclusivo do administrador.'},403);return authJSON(health.get(url.searchParams.get('id')));}
     if(path==='/account-activity'){if(user?.role!=='admin')return authJSON({error:'Acesso exclusivo do administrador.'},403);return authJSON(accountActivity.read((await catalog()).accounts));}
     if(path==='/push'){
      if(user?.role!=='admin')return authJSON({error:'Acesso exclusivo do administrador.'},403);
@@ -223,7 +227,7 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
     if(path==='/budget')return authJSON(await budgets.read(url.searchParams.get('account'),url.searchParams.get('campaign')));
     if(path==='/budget-operation')return authJSON(await budgets.status(url.searchParams.get('id')));
     if(path==='/catalog')return authJSON({...await catalog(),settings:config(),links:links(),database:true});
-    if(path==='/status'){const latest=db.prepare("SELECT id FROM roi_runs WHERE status='done' ORDER BY created DESC LIMIT 1").get();return authJSON({running:runningJob(),latest:latest?.id||null,active_jobs:(active?1:0)+budgets.activeJobs()+analysis.activeJobs()+placements.activeJobs()+push.activeJobs()+whatsapp.activeJobs(),automatic:scheduler.status(),revision:warehouse.revision(),last_collection:warehouse.meta('last_collection')});}
+    if(path==='/status'){const latest=db.prepare("SELECT id FROM roi_runs WHERE status='done' ORDER BY created DESC LIMIT 1").get();return authJSON({running:runningJob(),latest:latest?.id||null,active_jobs:(active?1:0)+budgets.activeJobs()+analysis.activeJobs()+health.activeJobs()+placements.activeJobs()+push.activeJobs()+whatsapp.activeJobs(),automatic:scheduler.status(),revision:warehouse.revision(),last_collection:warehouse.meta('last_collection')});}
     if(path==='/report'){const data=await catalog(),selected=defaults(data),scope=scopeFrom({start:url.searchParams.get('start'),end:url.searchParams.get('end'),accounts:url.searchParams.has('accounts')?url.searchParams.get('accounts').split(','):selected.accounts,networks:url.searchParams.has('networks')?url.searchParams.get('networks').split(','):selected.networks},data);return authJSON(databaseReport(scope));}
     if(path==='/run')return authJSON(getRun(url.searchParams.get('id')));
     if(path==='/history')return authJSON({runs:db.prepare("SELECT id,status,start,end,progress,error,created FROM roi_runs WHERE json_extract(config,'$.mode') IS NULL OR json_extract(config,'$.mode')='manual' ORDER BY created DESC LIMIT 20").all()});
@@ -232,6 +236,7 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
    if(!['POST','DELETE'].includes(method))return authJSON({error:'Método não permitido.'},405);
    if(!request.headers.get('content-type')?.startsWith('application/json'))return authJSON({error:'Envie JSON.'},415);
    let body;try{body=await request.json();}catch{throw new AdsError('JSON inválido.',{status:400});}if(!body||typeof body!=='object'||Array.isArray(body))throw new AdsError('Dados inválidos.',{status:400});
+   if(path.startsWith('/health/')){if(user?.role!=='admin')return authJSON({error:'Acesso exclusivo do administrador.'},403);if(method!=='POST')return authJSON({error:'Método não permitido.'},405);if(path==='/health/settings')return authJSON(await health.save(body));if(path==='/health/preview')return authJSON(health.prepare(body));if(path==='/health/analyze')return authJSON(await health.launch(body),202);return authJSON({error:'Não encontrado.'},404);}
    if(path==='/account-activity/refresh'&&method==='POST'){if(user?.role!=='admin')return authJSON({error:'Acesso exclusivo do administrador.'},403);return authJSON(await accountActivity.refresh(body.account));}
    if(path==='/fx/refresh'&&method==='POST'){
     if(user?.role!=='admin')return authJSON({error:'Acesso exclusivo do administrador.'},403);
@@ -321,5 +326,5 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
   const rows=await google.search(a.id,"SELECT campaign.id, campaign.name, campaign.advertising_channel_type, campaign.status FROM campaign WHERE campaign.status != 'REMOVED'",a.mcc);
   return rows.map(r=>({id:String(r.campaign.id),name:r.campaign.name,type:r.campaign.advertisingChannelType,status:r.campaign.status}));
  };
- api.activeJobs=()=>(active?1:0)+budgets.activeJobs()+analysis.activeJobs()+placements.activeJobs()+push.activeJobs()+whatsapp.activeJobs();api.startAuto=()=>{scheduler.start();analysis.start();placements.start();};api.stopAuto=()=>{scheduler.stop();analysis.stop();placements.stop();};api.automaticTick=()=>scheduler.tick();return api;
+ api.activeJobs=()=>(active?1:0)+budgets.activeJobs()+analysis.activeJobs()+health.activeJobs()+placements.activeJobs()+push.activeJobs()+whatsapp.activeJobs();api.startAuto=()=>{scheduler.start();analysis.start();placements.start();};api.stopAuto=()=>{scheduler.stop();analysis.stop();health.stop();placements.stop();};api.automaticTick=()=>scheduler.tick();return api;
 }
