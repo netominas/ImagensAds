@@ -24,7 +24,7 @@ export function recentChanges({api}){
  document.addEventListener('pointerdown',event=>{if(trigger&&!popup.contains(event.target)&&!trigger.contains(event.target))close();});
  document.addEventListener('keydown',event=>{if(event.key==='Escape'&&trigger){event.preventDefault();close(true);}});
  addEventListener('resize',position);document.addEventListener('scroll',()=>{if(trigger){if(!trigger.isConnected)close();else position();}},true);
- return {close,seed({account,campaign,items,types}){cache.set(account+':'+campaign+':all',{items,types,cached:Date.now()});},invalidate(){cache.clear();},bind(){if(trigger&&!trigger.isConnected)close();document.querySelectorAll('[data-recent-account]').forEach(button=>{
+ return {close,isOpen:()=>popup.matches(':popover-open'),contains:target=>popup.contains(target),seed({account,campaign,items,types}){cache.set(account+':'+campaign+':all',{items,types,cached:Date.now()});},invalidate(){cache.clear();},bind(){if(trigger&&!trigger.isConnected)close();document.querySelectorAll('[data-recent-account]').forEach(button=>{
   button.onpointerenter=event=>{if(event.pointerType==='mouse'||event.pointerType==='pen')void show(button);};button.onpointerleave=later;
   button.onfocus=()=>{if(!quietFocus)void show(button);};button.onblur=event=>{if(!popup.contains(event.relatedTarget)&&!pinned)later();};
   button.onclick=()=>{if(trigger===button&&pinned){close();return;}void show(button,{pin:true});};

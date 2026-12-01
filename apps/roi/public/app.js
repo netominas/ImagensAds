@@ -44,7 +44,7 @@ const placementsUI=placementsPanel({api,readOnly});
 const sourceChoices=Object.fromEntries(['accounts','networks'].map(id=>[id,sourceSelector({select:$(id),list:$(id+'-choices'),search:$(id+'-search'),count:$(id+'-count'),activityFilter:id==='accounts'?$('accounts-activity-filter'):null,onVerify:id==='accounts'?verifyAccountActivity:null})]));
 const utilityView=()=>['networks','payments','settings','health'].includes(state.view);
 const recentUI=recentChanges({api});
-const quickROI=campaignQuickROI({api,money,pct,onOpen:()=>recentUI.close()});
+const quickROI=campaignQuickROI({api,money,pct,recentUI,onOpen:()=>recentUI.close()});
 let dayChanges={account:'',campaign:'',items:[]};
 const changePanel=campaignChangePanel({api,onSaved:()=>recentUI.invalidate(),onLoaded:data=>{dayChanges=data;recentUI.seed(data);if(state.view==='campaign'&&state.account===data.account&&state.campaign===data.campaign)renderDailyTable();}});
 const quickChangeUI=quickCampaignChange({api,readOnly,onOpen:()=>{recentUI.close();quickROI.close();},onSaved:()=>recentUI.invalidate()});

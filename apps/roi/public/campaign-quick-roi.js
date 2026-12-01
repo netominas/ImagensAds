@@ -1,4 +1,4 @@
-export function campaignQuickROI({api,money,pct,onOpen}){
+export function campaignQuickROI({api,money,pct,onOpen,recentUI}){
  const card=document.createElement('div');
  card.id='campaign-quick-roi';
  card.className='recent-changes-card campaign-quick-roi';
@@ -13,6 +13,7 @@ export function campaignQuickROI({api,money,pct,onOpen}){
   clearTimeout(closeTimer);
   if(!trigger)return;
   const old=trigger;
+  recentUI?.close();
   trigger=null;pinned=false;version++;
   old.setAttribute('aria-expanded','false');
   card.hidePopover();
@@ -28,7 +29,7 @@ export function campaignQuickROI({api,money,pct,onOpen}){
  }
  function leave(){
   clearTimeout(closeTimer);
-  closeTimer=setTimeout(()=>{if(!pinned&&!card.contains(document.activeElement))close();},250);
+  closeTimer=setTimeout(()=>{if(!pinned&&!recentUI?.isOpen()&&!card.contains(document.activeElement))close();},250);
  }
  async function open(button,pin=false){
   clearTimeout(closeTimer);
@@ -43,7 +44,9 @@ export function campaignQuickROI({api,money,pct,onOpen}){
   table.hidden=true;body.replaceChildren();
   card.showPopover();position();
   try{
-   const {days}=await api('/campaign-quick-roi?'+new URLSearchParams({account,campaign,site}));
+   const [roi,changes]=await Promise.allSettled([api('/campaign-quick-roi?'+new URLSearchParams({account,campaign,site})),api('/campaign-changes?'+new URLSearchParams({account,campaign}))]);
+   if(roi.status==='rejected')throw roi.reason;
+   const {days}=roi.value,changeData=changes.status==='fulfilled'?changes.value:null;
    if(request!==version)return;
    days.sort((a,b)=>a.date.localeCompare(b.date));
    for(const day of days){
@@ -51,11 +54,17 @@ export function campaignQuickROI({api,money,pct,onOpen}){
     for(const [key,value] of Object.entries({date:day.date.split('-').reverse().slice(0,2).join('/'),cost:money(day.cost),revenue:money(day.revenue),profit:money(day.profit),roi:pct(day.roi),conversion_rate:pct(day.conversion_rate),cost_per_conversion:money(day.cost_per_conversion)})){
      const cell=row.insertCell();
      cell.textContent=value;
+     if(key==='date'&&changeData?.items.some(item=>item.date===day.date)){
+      const button=document.createElement('button');button.type='button';button.className='campaign-info-button daily-change-button';button.textContent='i';
+      Object.assign(button.dataset,{recentAccount:account,recentCampaign:campaign,recentDate:day.date,recentName:quickRoiName});
+      button.setAttribute('aria-label','Alterações em '+day.date.split('-').reverse().join('/'));button.setAttribute('aria-haspopup','dialog');button.setAttribute('aria-expanded','false');button.setAttribute('aria-controls','recent-changes-card');cell.append(button);
+     }
      if((key==='profit'||key==='roi')&&day[key]!=null)cell.className=day[key]<0?'negative':'positive';
     }
    }
    table.hidden=!days.length;
-   message.textContent=days.length?'':'Sem dados da campanha nos últimos 7 dias.';
+   message.textContent=days.length?(changeData?'':'Não foi possível carregar as alterações da campanha.'):'Sem dados da campanha nos últimos 7 dias.';
+   if(changeData){recentUI?.seed({account,campaign,...changeData});recentUI?.bind();}
   }catch(error){
    if(request!==version)return;
    message.textContent=error.message;
@@ -66,8 +75,8 @@ export function campaignQuickROI({api,money,pct,onOpen}){
  card.onpointerleave=leave;
  card.onfocusout=event=>{if(!card.contains(event.relatedTarget)&&event.relatedTarget!==trigger)leave();};
  card.querySelector('button').onclick=()=>close(true);
- document.addEventListener('pointerdown',event=>{if(trigger&&!card.contains(event.target)&&!trigger.contains(event.target))close();});
- document.addEventListener('keydown',event=>{if(trigger&&event.key==='Escape'){event.preventDefault();close(true);}});
+ document.addEventListener('pointerdown',event=>{if(trigger&&!card.contains(event.target)&&!recentUI?.contains(event.target)&&!trigger.contains(event.target))close();});
+ document.addEventListener('keydown',event=>{if(trigger&&event.key==='Escape'&&!event.defaultPrevented&&!recentUI?.isOpen()){event.preventDefault();close(true);}});
  document.addEventListener('scroll',position,true);
  addEventListener('resize',position);
  return {close,bind(root){
