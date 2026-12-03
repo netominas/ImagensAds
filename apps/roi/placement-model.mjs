@@ -43,3 +43,14 @@ export function placementReport({account,campaign,start,end,ads=[],revenues=[],t
  const eligible=items.filter(r=>r.comparable),comparedCost=eligible.reduce((s,r)=>s+r.cost,0),comparedRevenue=eligible.reduce((s,r)=>s+r.revenue,0),detailCost=sum(ads,'cost'),campaignCost=sum(totals,'cost');
  return {...(baseline?.deductions?{deductions:deductionSummary(baseline.deductions)}:{}),account,campaign,start,end,rows:items,complete,stale,totals:{cost:eligible.length?comparedCost:null,revenue:eligible.length?comparedRevenue:null,profit:eligible.length?comparedRevenue-comparedCost:null,roi:eligible.length&&comparedCost>0?(comparedRevenue-comparedCost)/comparedCost:null},coverage:{matched:eligible.length,placements:items.length,campaign_cost:campaignCost,detail_cost:detailCost,cost_difference:campaignCost!=null&&detailCost!=null?campaignCost-detailCost:null,tracked_revenue:revenueTotal,campaign_revenue:baseline?.revenue??null},warnings:[...(items.some(r=>r.status==='deductions_pending')?['O imposto por placement aguarda a base diária da campanha. Lucro e ROI ficam em aberto.']:[]),...(!complete?['A coleta de placements está incompleta. Lucro e ROI aguardam as fontes.']:[]),...(stale?['A última atualização de uma fonte falhou. Os dados anteriores foram preservados.']:[]),...(collision?['O ID da campanha aparece em mais de uma conta. A receita por utm_content exige desambiguação.']:[]),...(overlap?['A receita de utm_content supera o relatório de utm_campaign. Confira os valores enviados nas tags; o ROI foi mantido em aberto.']:[])]};
 }
+
+export function adgroupRevenueReport(input){
+ const groups=new Map();
+ for(const fact of input.revenues||[]){const parsed=parsePlacementContent(fact.utm),f=parsed?{...fact,...parsed}:fact;if(f.campaign!==input.campaign||f.date<input.start||f.date>input.end)continue;const id=f.adgroup||'';if(!groups.has(id))groups.set(id,[]);groups.get(id).push(f);}
+ const names=new Map();for(const f of input.ads||[])if(f.account===input.account&&f.campaign===input.campaign&&f.adgroup&&f.adgroup_name)names.set(f.adgroup,f.adgroup_name);
+ const rows=[];if(!input.collision)for(const [id,facts]of groups){const detail=placementReport({...input,ads:[],totals:[],revenues:facts}),known=detail.rows.every(r=>r.revenue!=null),grossKnown=detail.rows.every(r=>r.gross_revenue!=null);
+  rows.push({id:id||null,name:id?(names.get(id)||'Grupo '+id):'Grupo não informado',revenue:known?detail.rows.reduce((s,r)=>s+r.revenue,0):null,gross_revenue:grossKnown?detail.rows.reduce((s,r)=>s+r.gross_revenue,0):null,...gamMetrics(facts,input.rates),placements:detail.rows.map(({placement,key,revenue,gross_revenue,ecpm,pmr,cpc})=>({placement,key,revenue,gross_revenue,ecpm,pmr,cpc}))});
+ }
+ rows.sort((a,b)=>(b.revenue??-Infinity)-(a.revenue??-Infinity)||a.name.localeCompare(b.name));
+ return {account:input.account,campaign:input.campaign,start:input.start,end:input.end,rows};
+}

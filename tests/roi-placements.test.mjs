@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {placementKey,contentFacts,placementReport} from '../apps/roi/placement-model.mjs';
+import {placementKey,contentFacts,placementReport,adgroupRevenueReport} from '../apps/roi/placement-model.mjs';
 import {createPlacements} from '../apps/roi/placements.mjs';
 import {createROIWarehouse} from '../apps/roi/warehouse.mjs';
 import {createROIAPI} from '../apps/roi/api.mjs';
@@ -62,6 +62,9 @@ test('readers get only authorized campaign placements and cannot launch collecti
  try{f.warehouse.putMeta('catalog',{accounts:[{id:account}],networks:[network]});f.db.prepare('INSERT OR REPLACE INTO roi_settings VALUES (1,?)').run(JSON.stringify({accounts:[account],networks:['9']}));await f.service.launch(scope);await done(f);
   const r=await api(req('?'+new URLSearchParams(scope)),reader);assert.equal(r.status,200);const result=await r.json();assert.equal(result.rows[0].placement,'portal.com');assert.ok(!JSON.stringify(result).includes('Private network'));assert.ok(!JSON.stringify(result).includes('secret.com'));
   assert.equal((await api(req('?'+new URLSearchParams({...scope,campaign:'12'})),reader)).status,403);assert.equal((await api(req('/refresh',scope),reader)).status,403);assert.equal((await api(req('/ensure',scope,'https://evil.test'))).status,403);assert.equal((await api(req('?'+new URLSearchParams({...scope,account:'bad'})))).status,400);
+  const groupsURL='https://roi.test/apps/roi/api/adgroup-revenue?';
+  const groups=await api(new Request(groupsURL+new URLSearchParams(scope)),reader);assert.equal(groups.status,200);const grouped=await groups.json();assert.equal(grouped.rows[0].id,null);assert.equal(grouped.rows[0].revenue,20);assert.ok(!JSON.stringify(grouped).includes('Private network'));assert.ok(!JSON.stringify(grouped).includes('secret.com'));
+  assert.equal((await api(new Request(groupsURL+new URLSearchParams({...scope,campaign:'12'})),reader)).status,403);
   const before=f.calls.length;
   assert.deepEqual(await (await api(req('/ensure',{...scope,campaign:'12'}))).json(),{id:null});
   assert.equal(f.calls.length,before);
@@ -100,4 +103,13 @@ test('new ad group UTMs and legacy UTMs merge by placement including cached fact
  assert.equal(cached[1].placement,'201921906698_sub.portal.com/path_with_under');
  const custom=contentFacts({mode:'CUSTOM_DIMENSION',key:'5',rows:[csv({'Dimension.TOP_LEVEL_DIMENSION_KEY[5]_VALUE':campaign+'_201921906698_guiadin.com'})]},network);
  assert.equal(custom[0].placement,'guiadin.com');assert.equal(custom[0].adgroup,'201921906698');
+});
+
+
+test('ad group revenue separates groups and unknown legacy facts with weighted metrics and deductions',()=>{
+ const a=gam({utm:campaign+'_123_portal.com',revenue:20}),b=gam({utm:campaign+'_123_sub.portal.com',revenue:10,impressions:500,ecpm:10}),c=gam({utm:campaign+'_456_other.com',revenue:5}),legacy=gam({utm:campaign+'_portal.com',revenue:2});
+ const input={...scope,ads:[ads({adgroup:'123',adgroup_name:'Grupo conhecido'})],revenues:[a,b,c,legacy,gam({campaign:'999',revenue:900})],rates:{},baseline:{deductions:{enabled:true,networks:{'9':10},revenue_share_enabled:true,tax_enabled:true,tax_percent:6,tax_base:'revenue'}}};
+ const result=adgroupRevenueReport(input);assert.equal(result.rows.length,3);const first=result.rows.find(r=>r.id==='123');assert.equal(first.name,'Grupo conhecido');assert.equal(first.gross_revenue,30);assert.ok(Math.abs(first.revenue-25.38)<1e-9);assert.equal(first.placements.length,1);assert.equal(first.ecpm,50/3);assert.equal(first.pmr,.8);assert.equal(result.rows.find(r=>r.id===null).gross_revenue,2);assert.equal(result.rows.find(r=>r.id==='456').name,'Grupo 456');
+ assert.equal(adgroupRevenueReport({...input,collision:true}).rows.length,0);
+ assert.equal(adgroupRevenueReport({...input,revenues:[gam({utm:campaign+'_123_portal.com',currency:'USD'})]}).rows[0].revenue,null);
 });

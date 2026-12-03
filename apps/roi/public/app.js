@@ -1,3 +1,4 @@
+import {adgroupRevenuePanel} from './adgroup-revenue.js';
 import {healthPanel} from './health.js';
 import {sourceSelector} from './source-selector.js';
 import {cpaIndicator,latestCampaignBidding} from './campaign-bidding.js';
@@ -41,6 +42,7 @@ const paymentsUI=paymentPanel({api});
 const healthUI=healthPanel({api});
 const analysisPanel=campaignAnalysisPanel({api,readOnly});
 const placementsUI=placementsPanel({api,readOnly});
+const adgroupsUI=adgroupRevenuePanel({api});
 const sourceChoices=Object.fromEntries(['accounts','networks'].map(id=>[id,sourceSelector({select:$(id),list:$(id+'-choices'),search:$(id+'-search'),count:$(id+'-count'),activityFilter:id==='accounts'?$('accounts-activity-filter'):null,onVerify:id==='accounts'?verifyAccountActivity:null})]));
 const utilityView=()=>['networks','payments','settings','health'].includes(state.view);
 const recentUI=recentChanges({api});
@@ -145,7 +147,7 @@ function renderCampaignDetail(){
   $('site-detail-back').href=siteReportPath();
   document.title=site+' · Desempenho diário · ROI AK Workspace';
  }
- const placementRows=detail?selectedCampaignRows():[];placementsUI.show(detail&&placementRows.some(r=>['DISPLAY','DEMAND_GEN'].includes(r.campaign_type))&&state.run?{account:state.account,campaign:state.campaign,start:state.run.start,end:state.run.end}:null);
+ const placementRows=detail?selectedCampaignRows():[];adgroupsUI.show(detail&&placementRows.some(r=>['DISPLAY','DEMAND_GEN'].includes(r.campaign_type))&&state.run?{account:state.account,campaign:state.campaign,start:state.run.start,end:state.run.end}:null);placementsUI.show(detail&&placementRows.some(r=>['DISPLAY','DEMAND_GEN'].includes(r.campaign_type))&&state.run?{account:state.account,campaign:state.campaign,start:state.run.start,end:state.run.end}:null);
  if(!detail)return;
  const rows=selectedCampaignRows(),name=rows[0]?.name||'Campanha '+state.campaign;
  $('campaign-budget').onclick=()=>void budgetsUI.open(state.account,state.campaign);$('campaign-budget').dataset.budgetAccount=state.account;$('campaign-budget').dataset.budgetCampaign=state.campaign;$('campaign-detail-name').textContent=name;$('campaign-detail-name').title=name;const siteLabel=$('site').value||rows[0]?.site||'',urls=finalURLTargets({final_urls:rows.flatMap(row=>row.final_urls||[])});

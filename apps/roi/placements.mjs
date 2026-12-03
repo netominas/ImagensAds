@@ -4,7 +4,7 @@ import {AdsError} from '../google-ads/client.mjs';
 import {dateRange} from './admanager.mjs';
 import {daysBetween,shiftDay} from './warehouse.mjs';
 import {today} from './fx.mjs';
-import {placementKey,contentFacts,placementReport} from './placement-model.mjs';
+import {placementKey,contentFacts,placementReport,adgroupRevenueReport} from './placement-model.mjs';
 
 const saoPauloHour = new Intl.DateTimeFormat('sv-SE',{
  timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',hourCycle:'h23'
@@ -34,9 +34,9 @@ export function createPlacements(db,{google,admanager,catalog,settings,warehouse
   const metadata=(await google.search(account.id,`SELECT campaign.id, campaign.name, campaign.advertising_channel_type FROM campaign WHERE campaign.id=${campaign}`,account.mcc))[0]?.campaign;
   if(!metadata||!['DISPLAY','DEMAND_GEN'].includes(metadata.advertisingChannelType))throw new AdsError('Este relatório está disponível para campanhas de Display e Geração de Demanda.',{status:400});
   const totals=await google.search(account.id,`SELECT campaign.id, segments.date, ${fields} FROM campaign WHERE ${filter}`,account.mcc);
-  const rows=await google.search(account.id,`SELECT campaign.id, ad_group.id, group_placement_view.placement, group_placement_view.placement_type, group_placement_view.target_url, segments.date, ${fields} FROM group_placement_view WHERE ${filter}`,account.mcc);
+  const rows=await google.search(account.id,`SELECT campaign.id, ad_group.id, ad_group.name, group_placement_view.placement, group_placement_view.placement_type, group_placement_view.target_url, segments.date, ${fields} FROM group_placement_view WHERE ${filter}`,account.mcc);
   const fact=r=>{const m=r.metrics||{};return {account:account.id,campaign,date:r.segments.date,currency:customer.currencyCode,timezone:customer.timeZone,cost:Number(m.costMicros||0)/1e6,impressions:Number(m.impressions||0),clicks:Number(m.clicks||0),ads_metrics:{clicks:Number(m.clicks||0),average_cpc:Number(m.averageCpc||0)/1e6,interactions:Number(m.interactions||0),conversions:Number(m.conversions||0),conversion_rate:Number(m.conversionsFromInteractionsRate||0),cost_per_conversion:Number(m.costPerConversion||0)/1e6}};};
-  const parsed=rows.map(r=>({...fact(r),placement:r.groupPlacementView.placement||'Other',type:r.groupPlacementView.placementType||'UNKNOWN',placement_key:placementKey(r.groupPlacementView.placement,r.groupPlacementView.placementType)}));
+  const parsed=rows.map(r=>({...fact(r),adgroup:r.adGroup?.id?String(r.adGroup.id):null,adgroup_name:r.adGroup?.name||null,placement:r.groupPlacementView.placement||'Other',type:r.groupPlacementView.placementType||'UNKNOWN',placement_key:placementKey(r.groupPlacementView.placement,r.groupPlacementView.placementType)}));
   if([...parsed,...totals.map(fact)].some(f=>!Number.isFinite(f.cost)||f.cost<0||!Number.isFinite(f.clicks)||f.clicks<0))throw Error('Invalid metrics');
   save('ads',source(account.id,campaign),range,day=>({placements:parsed.filter(f=>f.date===day),totals:totals.filter(r=>r.segments.date===day).map(fact),name:metadata.name,type:metadata.advertisingChannelType}));
  }
@@ -44,19 +44,20 @@ export function createPlacements(db,{google,admanager,catalog,settings,warehouse
   const report=await admanager.report(network.id,{...range,key:key.id,mode:String(key.reportableType).includes('DIMENSION')?'CUSTOM_DIMENSION':'CUSTOM_CRITERIA'}),facts=contentFacts(report,network);
   save('gam',network.id,range,day=>({facts:facts.filter(f=>f.date===day),report_id:report.report_id,key:key.id}));
  }
- async function read(body,{reader=false}={}){
+ async function read(body,{reader=false,groupsOnly=false}={}){
   const {account: a,networks}=await validate(body),{account,campaign,start,end}=body,count=daysBetween(start,end).length,ads=[],revenues=[],totals=[],sources=[],times=[];let complete=!!networks.length,stale=false;
   for(const [kind,id,label] of [['ads',source(account,campaign),'Google Ads'],...networks.map(n=>['gam',n.id,'Ad Manager · '+n.name])]){
    const records=stored(kind,id,start,end),has=records.filter(r=>r.data).length,failed=records.some(r=>r.error);complete=complete&&has===count;stale=stale||failed;sources.push({name:reader?(kind==='ads'?'Google Ads':'Ad Manager'):label,complete:has===count,error:records.find(r=>r.error)?.error||null});
    for(const r of records){if(!r.data)continue;times.push(r.updated);const data=JSON.parse(r.data);if(kind==='ads'){ads.push(...data.placements);totals.push(...data.totals);}else revenues.push(...data.facts.filter(f=>f.campaign===campaign));}
   }
-  const owned=stored('ads',source(account,campaign),start,end).some(r=>r.data&&['DISPLAY','DEMAND_GEN'].includes(JSON.parse(r.data).type));if(!owned)revenues.length=0;
+  const owned=stored('ads',source(account,campaign),start,end).some(r=>r.data&&['DISPLAY','DEMAND_GEN'].includes(JSON.parse(r.data).type));if(!owned&&!(groupsOnly&&db.prepare("SELECT 1 FROM roi_daily_facts WHERE kind='ads' AND source=? AND json_extract(data,'$.campaign')=? LIMIT 1").get(account,campaign)))revenues.length=0;
   const rates=warehouse.readRates(start,end);
   const collision=Boolean(db.prepare("SELECT 1 FROM roi_daily_facts WHERE kind='ads' AND json_extract(data,'$.campaign')=? AND source!=? LIMIT 1").get(campaign,account));
   if(reader&&collision)revenues.length=0;
   const report=placementReport({...body,ads,revenues,totals,rates,complete,stale,collision,baseline:baseline?.(body)}),job=db.prepare('SELECT status,progress,error,start,end,created,finished FROM roi_placement_jobs WHERE account=? AND campaign=? ORDER BY created DESC LIMIT 1').get(account,campaign)||null;
   if([...ads,...totals,...revenues].some(fact=>fact.currency==='USD'&&rates[fact.date]?.cached))report.warnings.push('Conversão provisória pela última PTAX disponível no banco.');
   const publicSources=reader?[{name:'Google Ads',complete:sources[0]?.complete||false,error:sources[0]?.error||null},{name:'Ad Manager',complete:sources.slice(1).length>0&&sources.slice(1).every(s=>s.complete),error:sources.slice(1).some(s=>s.error)?'Uma fonte de receita não pôde ser atualizada.':null}]:sources;
+  if(groupsOnly){const gamSources=publicSources.slice(1),complete=gamSources.length>0&&gamSources.every(s=>s.complete&&!s.error);return {...adgroupRevenueReport({...body,ads,revenues,rates,collision,baseline:baseline?.(body)}),complete,sources:gamSources,deductions:report.deductions,warnings:[...(!complete?['Receita parcial: há dias sem coleta completa ou uma atualização do GAM falhou.']:[]),...(collision?['ID de campanha ambíguo entre contas. Receita não exibida.']:[]),'Registros sem ID de grupo ficam em Grupo não informado. eCPM e PMR são métricas brutas do GAM; receita segue os descontos configurados.'],updated_at:times.sort().at(-1)||null};}
   return {...report,sources:publicSources,updated_at:times.sort().at(-1)||null,job:job?.status==='running'?{...job,progress:'Atualizando placements e receita por utm_content…'}:job,currency:'BRL',scope:'Campanha inteira · todos os sites',supported:ads.length||totals.length?true:null};
  }
  async function collect(id,body,account,networks,force){
