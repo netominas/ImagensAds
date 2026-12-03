@@ -18,10 +18,16 @@ export function placementKey(value,type=''){
  if(type&&type!=='WEBSITE')return 'opaque:'+raw;
  try{const u=new URL(raw.includes('://')?raw:'https://'+raw);if(!['http:','https:'].includes(u.protocol)||u.username||u.password||!u.hostname.includes('.')||u.port)return null;const domain=site(u.hostname);return domain?'web:'+domain:null;}catch{return raw.startsWith('mobileapp::')?'opaque:'+raw:null;}
 }
+export function parsePlacementContent(value){
+ const match=typeof value==='string'&&/^(\d{1,20})_(?:(\d{1,20})_)?(.*)$/.exec(value);
+ return match?{campaign:match[1],adgroup:match[2]||null,placement:match[3],placement_key:placementKey(match[3])}:null;
+}
 export function contentFacts(report,network){
- return revenueFacts(report,network,'utm_content').flatMap(r=>{const match=/^(\d{1,20})_(.*)$/.exec(r.utm);return match?[{...r,campaign:match[1],placement:match[2],placement_key:placementKey(match[2])}]:[];});
+ return revenueFacts(report,network,'utm_content').flatMap(r=>{const parsed=parsePlacementContent(r.utm);return parsed?[{...r,...parsed}]:[];});
 }
 export function placementReport({account,campaign,start,end,ads=[],revenues=[],totals=[],rates={},complete=false,stale=false,collision=false,baseline=null}){
+ // Reinterpret raw cached UTMs too, without a new GAM collection or changing source facts.
+ revenues=revenues.map(f=>{const parsed=parsePlacementContent(f.utm);return parsed?{...f,...parsed}:f;});
  ads=ads.filter(f=>f.account===account&&f.campaign===campaign&&f.date>=start&&f.date<=end);revenues=revenues.filter(f=>f.campaign===campaign&&f.date>=start&&f.date<=end);totals=totals.filter(f=>f.account===account&&f.campaign===campaign&&f.date>=start&&f.date<=end);
  const rows=new Map();const entry=(key,label,type='')=>{if(!rows.has(key))rows.set(key,{key,placement:label||'Não informado',type,ads:[],gam:[]});return rows.get(key);};
  // Recompute even for existing cached facts with legacy subdomain/path keys.

@@ -87,3 +87,17 @@ test('Demand Gen placements collect and reconcile with GAM while unsupported cam
   await assert.rejects(()=>unsupported.service.launch(scope),e=>e.status===400);assert.equal(unsupported.calls.length,0);
  }finally{unsupported.service.stop();unsupported.db.close();}
 });
+
+
+test('new ad group UTMs and legacy UTMs merge by placement including cached facts without duplicating cost',()=>{
+ const utms=[campaign+'_portal.com',campaign+'_201921906698_sub.portal.com/path_with_under',campaign+'_201921906699_portal.com'];
+ const facts=contentFacts({mode:'CUSTOM_CRITERIA',rows:utms.map(utm=>csv({'Dimension.CUSTOM_CRITERIA':'utm_content='+utm}))},network);
+ assert.deepEqual(facts.map(f=>f.adgroup),[null,'201921906698','201921906699']);
+ assert.equal(facts[1].placement,'sub.portal.com/path_with_under');assert.equal(facts[1].utm,utms[1]);
+ const cached=facts.map((f,i)=>({...f,placement:utms[i].slice(campaign.length+1)}));
+ const report=placementReport({...scope,ads:[ads()],revenues:cached,totals:[ads()],complete:true});
+ assert.equal(report.rows.length,1);assert.equal(report.rows[0].cost,10);assert.equal(report.rows[0].revenue,60);assert.equal(report.rows[0].profit,50);assert.equal(report.rows[0].roi,5);
+ assert.equal(cached[1].placement,'201921906698_sub.portal.com/path_with_under');
+ const custom=contentFacts({mode:'CUSTOM_DIMENSION',key:'5',rows:[csv({'Dimension.TOP_LEVEL_DIMENSION_KEY[5]_VALUE':campaign+'_201921906698_guiadin.com'})]},network);
+ assert.equal(custom[0].placement,'guiadin.com');assert.equal(custom[0].adgroup,'201921906698');
+});
