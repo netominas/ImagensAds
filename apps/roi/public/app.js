@@ -42,7 +42,7 @@ const paymentsUI=paymentPanel({api});
 const healthUI=healthPanel({api});
 const analysisPanel=campaignAnalysisPanel({api,readOnly});
 const placementsUI=placementsPanel({api,readOnly});
-const adgroupsUI=adgroupRevenuePanel({api});
+const adgroupsUI=adgroupRevenuePanel({api,readOnly});
 const sourceChoices=Object.fromEntries(['accounts','networks'].map(id=>[id,sourceSelector({select:$(id),list:$(id+'-choices'),search:$(id+'-search'),count:$(id+'-count'),activityFilter:id==='accounts'?$('accounts-activity-filter'):null,onVerify:id==='accounts'?verifyAccountActivity:null})]));
 const utilityView=()=>['networks','payments','settings','health'].includes(state.view);
 const recentUI=recentChanges({api});

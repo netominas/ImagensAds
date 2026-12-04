@@ -45,12 +45,23 @@ export function placementReport({account,campaign,start,end,ads=[],revenues=[],t
 }
 
 export function adgroupRevenueReport(input){
- const groups=new Map();
- for(const fact of input.revenues||[]){const parsed=parsePlacementContent(fact.utm),f=parsed?{...fact,...parsed}:fact;if(f.campaign!==input.campaign||f.date<input.start||f.date>input.end)continue;const id=f.adgroup||'';if(!groups.has(id))groups.set(id,[]);groups.get(id).push(f);}
- const names=new Map();for(const f of input.ads||[])if(f.account===input.account&&f.campaign===input.campaign&&f.adgroup&&f.adgroup_name)names.set(f.adgroup,f.adgroup_name);
- const rows=[];if(!input.collision)for(const [id,facts]of groups){const detail=placementReport({...input,ads:[],totals:[],revenues:facts}),known=detail.rows.every(r=>r.revenue!=null),grossKnown=detail.rows.every(r=>r.gross_revenue!=null);
-  rows.push({id:id||null,name:id?(names.get(id)||'Grupo '+id):'Grupo não informado',revenue:known?detail.rows.reduce((s,r)=>s+r.revenue,0):null,gross_revenue:grossKnown?detail.rows.reduce((s,r)=>s+r.gross_revenue,0):null,...gamMetrics(facts,input.rates),placements:detail.rows.map(({placement,key,revenue,gross_revenue,ecpm,pmr,cpc})=>({placement,key,revenue,gross_revenue,ecpm,pmr,cpc}))});
+ const inScope=f=>f.account===input.account&&f.campaign===input.campaign&&f.date>=input.start&&f.date<=input.end;
+ const ads=(input.ads||[]).filter(inScope),totals=(input.groupTotals||[]).filter(inScope),groups=new Map(),names=new Map();
+ const ensure=id=>{if(!groups.has(id))groups.set(id,[]);};
+ for(const fact of input.revenues||[]){const parsed=parsePlacementContent(fact.utm),f=parsed?{...fact,...parsed}:fact;if(f.campaign!==input.campaign||f.date<input.start||f.date>input.end)continue;const id=f.adgroup||'';ensure(id);groups.get(id).push(f);}
+ for(const f of [...ads,...totals]){if(f.adgroup_name&&f.adgroup)names.set(f.adgroup,f.adgroup_name);if(f.adgroup)ensure(f.adgroup);}
+ const all=[...groups.values()].flat(),overall=placementReport({...input,ads:[],totals:[],revenues:all}),overlap=overall.rows.some(r=>r.status==='revenue_overlap');
+ const sumCost=facts=>{let total=0;for(const f of facts){const value=toBRL(f.cost,f.currency,f.date,input.rates);if(!Number.isFinite(value))return null;total+=value;}return total;};
+ const rows=[];if(!input.collision)for(const [id,facts]of groups){const groupAds=ads.filter(f=>id&&f.adgroup===id),groupCosts=totals.filter(f=>id&&f.adgroup===id),detail=placementReport({...input,ads:groupAds,totals:groupCosts,revenues:facts,complete:Boolean(input.placementComplete&&input.gamComplete&&!overlap),stale:false});
+  // Sum only revenue facts through the same deduction model; unmatched cost rows never turn missing revenue into zero.
+  const revenueDetail=placementReport({...input,ads:[],totals:[],revenues:facts});
+  const revenue=facts.length&&revenueDetail.rows.every(r=>r.revenue!=null)?revenueDetail.rows.reduce((s,r)=>s+r.revenue,0):null,gross=facts.length&&revenueDetail.rows.every(r=>r.gross_revenue!=null)?revenueDetail.rows.reduce((s,r)=>s+r.gross_revenue,0):null;
+  const cost=id&&(groupCosts.length||input.costComplete)?sumCost(groupCosts):null;
+  const timezones=[...new Set([...groupCosts.map(f=>f.timezone),...(input.groupTimezones||[])].filter(Boolean))],timezone=facts.some(f=>timezones.some(t=>t!==f.timezone));
+  const comparable=Boolean(id&&input.costComplete&&!input.costStale&&input.gamComplete&&!overlap&&!timezone&&cost!=null&&revenue!=null);
+  const status=!id?'unknown':!input.costComplete||input.costStale?'cost_pending':!input.gamComplete?'revenue_pending':timezone?'timezone':overlap?'revenue_overlap':cost==null?'fx_pending':revenue==null?'unmatched':'matched';
+  rows.push({id:id||null,name:id?(names.get(id)||'Grupo '+id):'Grupo não informado',cost,revenue,gross_revenue:gross,profit:comparable?revenue-cost:null,roi:comparable&&cost>0?(revenue-cost)/cost:null,comparable,status,...gamMetrics(facts,input.rates),placements:detail.rows.map(({placement,key,cost,revenue,gross_revenue,profit,roi,ecpm,pmr,cpc,status})=>({placement,key,cost,revenue,gross_revenue,profit,roi,ecpm,pmr,cpc,status}))});
  }
- rows.sort((a,b)=>(b.revenue??-Infinity)-(a.revenue??-Infinity)||a.name.localeCompare(b.name));
- return {account:input.account,campaign:input.campaign,start:input.start,end:input.end,rows};
+ rows.sort((a,b)=>(b.cost??-1)-(a.cost??-1)||(b.revenue??-1)-(a.revenue??-1)||a.name.localeCompare(b.name));
+ return {account:input.account,campaign:input.campaign,start:input.start,end:input.end,rows:input.adgroup?rows.filter(r=>(r.id||'unknown')===input.adgroup):rows};
 }

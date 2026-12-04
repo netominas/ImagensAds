@@ -164,7 +164,7 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
   }
     if(path==='/roi-grid')return authJSON(await gridData({site:url.searchParams.get('site'),end:url.searchParams.get('end')},user));
   if(path==='/placement-grid'){const body=Object.fromEntries(['account','campaign','end'].map(k=>[k,url.searchParams.get(k)]));if(!canCampaign(user,body.account,body.campaign))return denied();return authJSON(await placements.grid(body,{reader:true}));}
-  if(path==='/placements'||path==='/adgroup-revenue'){const body=Object.fromEntries(['account','campaign','start','end'].map(k=>[k,url.searchParams.get(k)]));if(!canCampaign(user,body.account,body.campaign))return denied();return authJSON(await placements.read(body,{reader:true,groupsOnly:path==='/adgroup-revenue'}));}
+  if(path==='/placements'||path==='/adgroup-revenue'){const body=Object.fromEntries(['account','campaign','start','end','adgroup'].map(k=>[k,url.searchParams.get(k)]));if(!canCampaign(user,body.account,body.campaign))return denied();return authJSON(await placements.read(body,{reader:true,groupsOnly:path==='/adgroup-revenue'}));}
   if(path==='/campaign-analysis'){const account=url.searchParams.get('account'),campaign=url.searchParams.get('campaign');if(!canCampaign(user,account,campaign))return denied();return authJSON(await analysis.list(account,campaign,{reader:true}));}
   if(path==='/campaign-changes'){
    const account=url.searchParams.get('account'),campaign=url.searchParams.get('campaign');if(!canCampaign(user,account,campaign))return denied();campaignChanges.scope(account,campaign);
@@ -218,7 +218,7 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
     if(path==='/deductions')return authJSON(deductions.read());
     if(path==='/roi-grid')return authJSON(await gridData({site:url.searchParams.get('site'),end:url.searchParams.get('end')},user));
     if(path==='/placement-grid')return authJSON(await placements.grid(Object.fromEntries(['account','campaign','end'].map(k=>[k,url.searchParams.get(k)]))));
-    if(path==='/placements'||path==='/adgroup-revenue')return authJSON(await placements.read(Object.fromEntries(['account','campaign','start','end'].map(k=>[k,url.searchParams.get(k)])),{groupsOnly:path==='/adgroup-revenue'}));
+    if(path==='/placements'||path==='/adgroup-revenue')return authJSON(await placements.read(Object.fromEntries(['account','campaign','start','end','adgroup'].map(k=>[k,url.searchParams.get(k)])),{groupsOnly:path==='/adgroup-revenue'}));
     if(path==='/campaign-analysis')return authJSON(await analysis.list(url.searchParams.get('account'),url.searchParams.get('campaign')));
     if(path==='/payments')return authJSON(await payments.list());
     if(path==='/google-ads-link'){const account=url.searchParams.get('account'),campaign=url.searchParams.get('campaign');if(!/^\d{10}$/.test(account||'')||!/^\d{1,20}$/.test(campaign||''))throw new AdsError('Conta ou campanha inválida.',{status:400});const data=await catalog(),selected=data.accounts.find(a=>a.id===account);if(!selected)throw new AdsError('Esta conta não está disponível para o painel.',{status:403});return new Response(null,{status:303,headers:{Location:await googleAdsLink(selected,campaign),'Cache-Control':'private, no-store','Vary':'Cookie'}});}
@@ -287,6 +287,7 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
    if(path==='/roi-grid/refresh'&&method==='POST'){const {scope}=await gridScope(body);if(active)return authJSON({id:runningJob()?.id||null},202);const plan=warehouse.missingRanges(scope);if(!plan.length)return authJSON({id:null});return authJSON({id:launch(scope,{mode:'on-demand',plan}).id},202);}
    if((path==='/placement-grid/ensure'||path==='/placements/ensure')&&method==='POST')return authJSON({id:null},202);
    if(path==='/placement-grid/refresh'&&method==='POST')return authJSON(await placements.launch(placements.gridScope(body),{force:true}),202);
+   if(path==='/adgroup-revenue/refresh'&&method==='POST')return authJSON(await placements.launch(body,{force:true,groupsOnly:true}),202);
    if(path==='/placements/refresh'&&method==='POST')return authJSON(await placements.launch(body,{force:true}),202);
    if(path==='/campaign-analysis'&&method==='POST')return authJSON(await analysis.launch(body.account,body.campaign),202);
    if(path==='/campaign-analysis/settings'&&method==='POST')return authJSON(await analysis.enable(body.account,body.campaign,body.enabled));

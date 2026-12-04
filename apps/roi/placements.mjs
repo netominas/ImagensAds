@@ -45,25 +45,51 @@ export function createPlacements(db,{google,admanager,catalog,settings,warehouse
   save('gam',network.id,range,day=>({facts:facts.filter(f=>f.date===day),report_id:report.report_id,key:key.id}));
  }
  async function read(body,{reader=false,groupsOnly=false}={}){
+  if(body.adgroup!=null&&!/^(unknown|[0-9]{1,20})$/.test(body.adgroup))throw new AdsError('Grupo inválido.',{status:400});
   const {account: a,networks}=await validate(body),{account,campaign,start,end}=body,count=daysBetween(start,end).length,ads=[],revenues=[],totals=[],sources=[],times=[];let complete=!!networks.length,stale=false;
   for(const [kind,id,label] of [['ads',source(account,campaign),'Google Ads'],...networks.map(n=>['gam',n.id,'Ad Manager · '+n.name])]){
    const records=stored(kind,id,start,end),has=records.filter(r=>r.data).length,failed=records.some(r=>r.error);complete=complete&&has===count;stale=stale||failed;sources.push({name:reader?(kind==='ads'?'Google Ads':'Ad Manager'):label,complete:has===count,error:records.find(r=>r.error)?.error||null});
    for(const r of records){if(!r.data)continue;times.push(r.updated);const data=JSON.parse(r.data);if(kind==='ads'){ads.push(...data.placements);totals.push(...data.totals);}else revenues.push(...data.facts.filter(f=>f.campaign===campaign));}
   }
-  const owned=stored('ads',source(account,campaign),start,end).some(r=>r.data&&['DISPLAY','DEMAND_GEN'].includes(JSON.parse(r.data).type));if(!owned&&!(groupsOnly&&db.prepare("SELECT 1 FROM roi_daily_facts WHERE kind='ads' AND source=? AND json_extract(data,'$.campaign')=? LIMIT 1").get(account,campaign)))revenues.length=0;
+  const owned=stored('ads',source(account,campaign),start,end).some(r=>r.data&&['DISPLAY','DEMAND_GEN'].includes(JSON.parse(r.data).type));if(!owned&&!(groupsOnly&&stored('adgroup',source(account,campaign),start,end).some(r=>r.data))&&!(groupsOnly&&db.prepare("SELECT 1 FROM roi_daily_facts WHERE kind='ads' AND source=? AND json_extract(data,'$.campaign')=? LIMIT 1").get(account,campaign)))revenues.length=0;
   const rates=warehouse.readRates(start,end);
   const collision=Boolean(db.prepare("SELECT 1 FROM roi_daily_facts WHERE kind='ads' AND json_extract(data,'$.campaign')=? AND source!=? LIMIT 1").get(campaign,account));
   if(reader&&collision)revenues.length=0;
   const report=placementReport({...body,ads,revenues,totals,rates,complete,stale,collision,baseline:baseline?.(body)}),job=db.prepare('SELECT status,progress,error,start,end,created,finished FROM roi_placement_jobs WHERE account=? AND campaign=? ORDER BY created DESC LIMIT 1').get(account,campaign)||null;
   if([...ads,...totals,...revenues].some(fact=>fact.currency==='USD'&&rates[fact.date]?.cached))report.warnings.push('Conversão provisória pela última PTAX disponível no banco.');
   const publicSources=reader?[{name:'Google Ads',complete:sources[0]?.complete||false,error:sources[0]?.error||null},{name:'Ad Manager',complete:sources.slice(1).length>0&&sources.slice(1).every(s=>s.complete),error:sources.slice(1).some(s=>s.error)?'Uma fonte de receita não pôde ser atualizada.':null}]:sources;
-  if(groupsOnly){const gamSources=publicSources.slice(1),complete=gamSources.length>0&&gamSources.every(s=>s.complete&&!s.error);return {...adgroupRevenueReport({...body,ads,revenues,rates,collision,baseline:baseline?.(body)}),complete,sources:gamSources,deductions:report.deductions,warnings:[...(!complete?['Receita parcial: há dias sem coleta completa ou uma atualização do GAM falhou.']:[]),...(collision?['ID de campanha ambíguo entre contas. Receita não exibida.']:[]),'Registros sem ID de grupo ficam em Grupo não informado. eCPM e PMR são métricas brutas do GAM; receita segue os descontos configurados.'],updated_at:times.sort().at(-1)||null};}
+  if(groupsOnly){
+   const detailRecords=stored('adgroup-placement',source(account,campaign),start,end),detailsByDay=new Map(detailRecords.filter(r=>r.data&&!r.error).map(r=>[r.day,JSON.parse(r.data).facts])),oldDetails=stored('ads',source(account,campaign),start,end);
+   for(const r of oldDetails)if(r.data&&!r.error&&!detailsByDay.has(r.day)){const facts=JSON.parse(r.data).placements;if(facts.every(f=>f.adgroup))detailsByDay.set(r.day,facts);}
+   const groupAds=[...detailsByDay.values()].flat(),records=stored('adgroup',source(account,campaign),start,end),groupTotals=records.flatMap(r=>r.data?JSON.parse(r.data).facts:[]),costComplete=records.filter(r=>r.data).length===count,costStale=records.some(r=>r.error),gamSources=publicSources.slice(1),gamComplete=gamSources.length>0&&gamSources.every(s=>s.complete&&!s.error),placementComplete=detailsByDay.size===count&&!detailRecords.some(r=>r.error);
+   const groupCosts={name:'Google Ads · custo total por grupo',complete:costComplete,error:records.find(r=>r.error)?.error||null};
+   const grouped=adgroupRevenueReport({...body,ads:groupAds,revenues,groupTotals,rates,collision,costComplete,costStale,gamComplete,placementComplete,groupTimezones:[...new Set(records.flatMap(r=>r.data?[JSON.parse(r.data).timezone]:[]))],baseline:baseline?.(body)});
+   return {...grouped,complete:costComplete&&!costStale&&gamComplete,sources:[groupCosts,{name:'Google Ads · placements por grupo',complete:placementComplete,error:detailRecords.find(r=>r.error)?.error||null},...gamSources],deductions:report.deductions,job:job?.status==='running'?{status:job.status,progress:job.progress}:null,warnings:[...report.warnings.filter(w=>w.includes('PTAX')),...(!costComplete||costStale?['Custo dos grupos pendente ou desatualizado. Atualizar fontes consulta o Google Ads e o GAM manualmente.']:[]),...(!placementComplete?['Detalhamento de custo por placement/grupo pendente. Isso não altera o custo total do grupo.']:[]),...(!gamComplete?['Receita parcial: há dias sem coleta completa ou uma atualização do GAM falhou.']:[]),...(collision?['ID de campanha ambíguo entre contas. Receita não exibida.']:[]),'Lucro e ROI consideram a receita identificada pelo ID do grupo. UTMs sem grupo ficam separadas. eCPM e PMR são brutos; receita segue os descontos configurados.'],updated_at:[...times,...records.map(r=>r.updated).filter(Boolean)].sort().at(-1)||null};
+  }
   return {...report,sources:publicSources,updated_at:times.sort().at(-1)||null,job:job?.status==='running'?{...job,progress:'Atualizando placements e receita por utm_content…'}:job,currency:'BRL',scope:'Campanha inteira · todos os sites',supported:ads.length||totals.length?true:null};
  }
- async function collect(id,body,account,networks,force){
+ async function collectGroupCosts(body,account,force,progress){
+  const ranges=plan('adgroup',source(body.account,body.campaign),body.start,body.end,force);let customer;
+  try{customer=(await google.search(account.id,'SELECT customer.currency_code, customer.time_zone FROM customer',account.mcc))[0]?.customer;if(!customer?.currencyCode||!customer.timeZone)throw Error('No customer');}catch{for(const range of ranges)for(const kind of ['adgroup','adgroup-placement'])fail(kind,source(body.account,body.campaign),range,'Não foi possível consultar a moeda e o fuso da conta no Google Ads.');return false;}
+  let ok=true;for(const range of ranges){progress('Consultando custo total por grupo no Google Ads…');try{
+   const raw=await google.search(account.id,`SELECT campaign.id, ad_group.id, ad_group.name, segments.date, metrics.cost_micros FROM ad_group WHERE campaign.id=${body.campaign} AND segments.date BETWEEN '${range.start}' AND '${range.end}'`,account.mcc);
+   const facts=raw.map(r=>({account:body.account,campaign:body.campaign,adgroup:String(r.adGroup?.id||''),adgroup_name:r.adGroup?.name||null,date:r.segments?.date,cost:Number(r.metrics?.costMicros??NaN)/1e6,currency:customer.currencyCode,timezone:customer.timeZone}));
+   if(facts.some(f=>!/^\d{1,20}$/.test(f.adgroup)||!f.date||f.date<range.start||f.date>range.end||!Number.isFinite(f.cost)||f.cost<0))throw Error('Invalid group cost');
+   save('adgroup',source(body.account,body.campaign),range,day=>({facts:facts.filter(f=>f.date===day),currency:customer.currencyCode,timezone:customer.timeZone}));
+  }catch{fail('adgroup',source(body.account,body.campaign),range,'Não foi possível atualizar o custo total dos grupos no Google Ads. Dados anteriores preservados.');ok=false;}
+   try{progress('Consultando placements por grupo no Google Ads…');const raw=await google.search(account.id,`SELECT campaign.id, ad_group.id, ad_group.name, group_placement_view.placement, group_placement_view.placement_type, segments.date, metrics.cost_micros, metrics.impressions, metrics.clicks FROM group_placement_view WHERE campaign.id=${body.campaign} AND segments.date BETWEEN '${range.start}' AND '${range.end}'`,account.mcc);
+    const facts=raw.map(r=>({account:body.account,campaign:body.campaign,adgroup:String(r.adGroup?.id||''),adgroup_name:r.adGroup?.name||null,date:r.segments?.date,currency:customer.currencyCode,timezone:customer.timeZone,cost:Number(r.metrics?.costMicros??NaN)/1e6,impressions:Number(r.metrics?.impressions||0),clicks:Number(r.metrics?.clicks||0),placement:r.groupPlacementView?.placement||'Other',type:r.groupPlacementView?.placementType||'UNKNOWN'}));
+    if(facts.some(f=>!/^\d{1,20}$/.test(f.adgroup)||!f.date||f.date<range.start||f.date>range.end||!Number.isFinite(f.cost)||f.cost<0))throw Error('Invalid group placement');
+    save('adgroup-placement',source(body.account,body.campaign),range,day=>({facts:facts.filter(f=>f.date===day)}));
+   }catch{fail('adgroup-placement',source(body.account,body.campaign),range,'Não foi possível atualizar os placements por grupo. Dados anteriores preservados.');ok=false;}
+  }
+  return ok;
+ }
+ async function collect(id,body,account,networks,force,groupsOnly=false){
   const progress=text=>db.prepare('UPDATE roi_placement_jobs SET progress=? WHERE id=?').run(text,id);let error=false;
   try{
-   const adsPlan=plan('ads',source(body.account,body.campaign),body.start,body.end,force);
+   if(groupsOnly)error=!(await collectGroupCosts(body,account,force,progress));
+   const adsPlan=groupsOnly?[]:plan('ads',source(body.account,body.campaign),body.start,body.end,force);
    for(const range of adsPlan){progress('Consultando placements do Google Ads…');try{await adsRange(account,body.campaign,range);}catch(e){fail('ads',source(body.account,body.campaign),range,e instanceof AdsError&&e.status===400?e.message:'Não foi possível atualizar os placements do Google Ads.');error=true;}}
    for(const network of networks){const ranges=plan('gam',network.id,body.start,body.end,force);if(!ranges.length)continue;progress('Consultando utm_content do Ad Manager…');let key;try{key=(await admanager.keys(network.id)).find(k=>k.name==='utm_content'&&k.reportableType!=='OFF');}catch{}
     for(const range of ranges){if(!key){fail('gam',network.id,range,'utm_content não está disponível para relatório nesta rede. Confira a configuração e o acesso.');error=true;continue;}try{await gamRange(network,range,key);}catch{fail('gam',network.id,range,'Não foi possível atualizar a receita por utm_content. Os dados anteriores foram preservados.');error=true;}}
@@ -72,14 +98,14 @@ export function createPlacements(db,{google,admanager,catalog,settings,warehouse
    db.prepare("UPDATE roi_placement_jobs SET status=?,progress='Concluído',error=?,finished=? WHERE id=?").run(error?'error':'done',error?'Uma ou mais fontes não foram atualizadas. Consulte os avisos do bloco.':null,stamp(),id);
   }catch{db.prepare("UPDATE roi_placement_jobs SET status='error',error='Não foi possível concluir a atualização. Os dados anteriores foram preservados.',finished=? WHERE id=?").run(stamp(),id);}finally{active=false;}
  }
- async function launch(body,{force=false}={}){
+ async function launch(body,{force=false,groupsOnly=false}={}){
   const {account,networks}=await validate(body);if(!networks.length)throw new AdsError('Selecione as redes Ad Manager nas fontes do ROI.',{status:409});if(stopped)throw new AdsError('Serviço em encerramento.',{status:503});
   const known=db.prepare("SELECT json_extract(data,'$.campaign_type') type FROM roi_daily_facts WHERE kind='ads' AND source=? AND json_extract(data,'$.campaign')=? AND json_extract(data,'$.campaign_type') IS NOT NULL LIMIT 1").get(body.account,body.campaign);if(known&&!['DISPLAY','DEMAND_GEN'].includes(known.type))throw new AdsError('Este relatório está disponível para campanhas de Display e Geração de Demanda.',{status:400});
   const own=db.prepare("SELECT id FROM roi_placement_jobs WHERE account=? AND campaign=? AND status='running'").get(body.account,body.campaign);if(own)return {id:own.id};if(active)throw new AdsError('Há outra coleta de placements em andamento. Aguarde e tente novamente.',{status:409});
-  db.prepare('INSERT INTO roi_placement_subscriptions VALUES (?,?,?,NULL) ON CONFLICT(account,campaign) DO UPDATE SET touched=excluded.touched').run(body.account,body.campaign,stamp());
-  const needed=plan('ads',source(body.account,body.campaign),body.start,body.end,force).length||networks.some(n=>plan('gam',n.id,body.start,body.end,force).length);if(!needed)return {id:null};
+  if(!groupsOnly)db.prepare('INSERT INTO roi_placement_subscriptions VALUES (?,?,?,NULL) ON CONFLICT(account,campaign) DO UPDATE SET touched=excluded.touched').run(body.account,body.campaign,stamp());
+  const needed=groupsOnly||plan('ads',source(body.account,body.campaign),body.start,body.end,force).length||networks.some(n=>plan('gam',n.id,body.start,body.end,force).length);if(!needed)return {id:null};
   active=true;const id=randomBytes(16).toString('hex');db.prepare("INSERT INTO roi_placement_jobs VALUES (?,?,?,?,?,'running','Preparando coleta…',NULL,?,NULL)").run(id,body.account,body.campaign,body.start,body.end,stamp());
-  void collect(id,body,account,networks,force);return {id};
+  void collect(id,body,account,networks,force,groupsOnly);return {id};
  }
  async function tick(){
   if(!isAutoEnabled()||stopped||active||isBusy())return;
