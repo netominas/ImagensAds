@@ -63,7 +63,7 @@ test('readers get only authorized campaign placements and cannot launch collecti
   const r=await api(req('?'+new URLSearchParams(scope)),reader);assert.equal(r.status,200);const result=await r.json();assert.equal(result.rows[0].placement,'portal.com');assert.ok(!JSON.stringify(result).includes('Private network'));assert.ok(!JSON.stringify(result).includes('secret.com'));
   assert.equal((await api(req('?'+new URLSearchParams({...scope,campaign:'12'})),reader)).status,403);assert.equal((await api(req('/refresh',scope),reader)).status,403);assert.equal((await api(new Request('https://roi.test/apps/roi/api/adgroup-revenue/refresh',{method:'POST',headers:{Origin:'https://roi.test','Content-Type':'application/json'},body:JSON.stringify(scope)}),reader)).status,403);assert.equal((await api(req('/ensure',scope,'https://evil.test'))).status,403);assert.equal((await api(req('?'+new URLSearchParams({...scope,account:'bad'})))).status,400);
   const groupsURL='https://roi.test/apps/roi/api/adgroup-revenue?';
-  const groups=await api(new Request(groupsURL+new URLSearchParams(scope)),reader);assert.equal(groups.status,200);const grouped=await groups.json();assert.equal(grouped.rows[0].id,null);assert.equal(grouped.rows[0].revenue,20);assert.ok(!JSON.stringify(grouped).includes('Private network'));assert.ok(!JSON.stringify(grouped).includes('secret.com'));
+  const groups=await api(new Request(groupsURL+new URLSearchParams(scope)),reader);assert.equal(groups.status,200);const grouped=await groups.json();assert.equal(grouped.rows.find(r=>r.id==='123').cost,10);assert.equal(grouped.rows.find(r=>r.id===null).revenue,20);assert.ok(!JSON.stringify(grouped).includes('Private network'));assert.ok(!JSON.stringify(grouped).includes('secret.com'));
   assert.equal((await api(new Request(groupsURL+new URLSearchParams({...scope,campaign:'12'})),reader)).status,403);
   const before=f.calls.length;
   assert.deepEqual(await (await api(req('/ensure',{...scope,campaign:'12'}))).json(),{id:null});
@@ -140,6 +140,32 @@ test('hourly placements collect today for selected spending campaigns, reuse GAM
  assert.equal(f.calls.filter(q=>q.includes('FROM group_placement_view')).length,1);time+=31*60000;await f.service.tick();assert.equal(f.calls.filter(q=>q.includes('FROM group_placement_view')).length,2);assert.equal(f.calls.filter(q=>q==='gam').length,1);
  assert.ok(f.db.prepare('SELECT start,end FROM roi_placement_jobs').all().every(r=>r.start===day&&r.end===day));assert.equal(f.db.prepare('SELECT count(*) n FROM roi_placement_subscriptions').get().n,0);
  const before=f.calls.length;await f.service.tick();assert.equal(f.calls.length,before);enabled=false;slot='cycle-2';time+=3600000;await f.service.tick();assert.equal(f.calls.length,before);enabled=true;await f.service.tick();assert.equal(f.calls.filter(q=>q.includes('FROM group_placement_view')).length,3);
+ }finally{f.service.stop();f.db.close();}
+});
+
+test('hourly group totals and latest shared placements replace old dedicated data without duplicate placement queries',async()=>{
+ let time=Date.parse(day+'T14:00:00Z'),slot='first',groupCost=10,placementCost=10;
+ const f=fixture('DISPLAY',{hourlySync:true,hourlyCycle:()=>slot,clock:()=>time,settings:()=>({accounts:[account],networks:['9']}),baseline:()=>({revenue:100})});
+ const search=f.google.search;f.google.search=async(id,q)=>{const rows=await search(id,q);if(q.includes('FROM ad_group WHERE'))for(const r of rows)if(r.adGroup.id==='123')r.metrics.costMicros=String(groupCost*1e6);if(q.includes('FROM group_placement_view'))for(const r of rows)r.metrics.costMicros=String(placementCost*1e6);return rows;};
+ f.admanager.report=async()=>{f.calls.push('gam');return {mode:'CUSTOM_CRITERIA',rows:[csv({'Dimension.CUSTOM_CRITERIA':'utm_content='+campaign+'_123_portal.com'})]};};
+ try{
+  await f.service.launch(scope,{force:true,groupsOnly:true});await done(f);
+  f.db.prepare("UPDATE roi_placement_days SET error='Old dedicated failure' WHERE kind='adgroup-placement'").run();
+  f.warehouse.saveSource('ads',account,day,day,[{account,campaign,date:day,campaign_type:'DISPLAY',cost:20}]);
+  time+=3600000;groupCost=20;placementCost=15;const before=f.calls.length;await f.service.tick();
+  const queries=f.calls.slice(before);assert.equal(queries.filter(q=>q.includes('FROM ad_group WHERE')).length,1);assert.equal(queries.filter(q=>q.includes('FROM group_placement_view')).length,1);assert.equal(queries.filter(q=>q.includes('FROM customer')).length,1);assert.equal(queries.filter(q=>q!=='gam').length,5);assert.equal(queries.filter(q=>q==='gam').length,1);
+  let result=await f.service.read(scope,{groupsOnly:true}),row=result.rows.find(r=>r.id==='123');assert.equal(result.complete,true);assert.equal(row.cost,20);assert.equal(row.profit,0);assert.equal(row.placements[0].cost,15);assert.equal(row.placements[0].profit,5);assert.equal(result.sources[1].error,null);
+  const count=f.calls.length;await f.service.read(scope,{groupsOnly:true});await f.service.tick();assert.equal(f.calls.length,count);
+  time+=3600000;slot='second';f.state.groupFail=true;placementCost=16;await f.service.tick();result=await f.service.read(scope,{groupsOnly:true});row=result.rows.find(r=>r.id==='123');assert.equal(result.complete,false);assert.equal(row.cost,20);assert.equal(row.profit,null);assert.equal(row.placements[0].cost,16);assert.equal(row.placements[0].profit,4);assert.equal(f.db.prepare('SELECT status FROM roi_placement_jobs ORDER BY created DESC LIMIT 1').get().status,'error');
+  const failedCount=f.calls.length;await f.service.tick();assert.equal(f.calls.length,failedCount);
+ }finally{f.service.stop();f.db.close();}
+});
+
+test('missing group totals can fill from the shared collection without fetching fresh placements or GAM again',async()=>{
+ const f=fixture();try{
+  await f.service.launch(scope);await done(f);f.db.prepare("DELETE FROM roi_placement_days WHERE kind='adgroup'").run();const before=f.calls.length;
+  await f.service.launch(scope);await done(f);const queries=f.calls.slice(before);
+  assert.equal(queries.filter(q=>q.includes('FROM ad_group WHERE')).length,1);assert.equal(queries.filter(q=>q.includes('FROM group_placement_view')).length,0);assert.equal(queries.filter(q=>q==='gam').length,0);assert.equal((await f.service.read(scope,{groupsOnly:true})).complete,true);
  }finally{f.service.stop();f.db.close();}
 });
 
