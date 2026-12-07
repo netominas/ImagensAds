@@ -10,12 +10,17 @@ const saoPauloHour = new Intl.DateTimeFormat('sv-SE',{
  timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',hourCycle:'h23'
 });
 
-export function createPlacements(db,{google,admanager,catalog,settings,warehouse,baseline,loadRates,autoSync=false,isBusy=()=>false,clock=()=>Date.now()}={}){
+export function createPlacements(db,{google,admanager,catalog,settings,warehouse,baseline,loadRates,autoSync=false,hourlySync=false,hourlyCycle,isBusy=()=>false,clock=()=>Date.now()}={}){
  const isAutoEnabled=()=>typeof autoSync==="function"?autoSync():autoSync;
- let active=false,timer,initial,stopped=false;
+ const hourlyEnabled=()=>typeof hourlySync==='function'?hourlySync():hourlySync;
+ const cycleSlot=()=>hourlyCycle?hourlyCycle():new Date(Math.floor(clock()/3600000)*3600000).toISOString();
+ let active=false,timer,initial,drain,pending=null,ticking=false,stopped=false;
  db.exec(`CREATE TABLE IF NOT EXISTS roi_placement_days(kind TEXT NOT NULL,source TEXT NOT NULL,day TEXT NOT NULL,data TEXT,updated TEXT,error TEXT,last_attempt TEXT NOT NULL,PRIMARY KEY(kind,source,day));
  CREATE TABLE IF NOT EXISTS roi_placement_jobs(id TEXT PRIMARY KEY,account TEXT NOT NULL,campaign TEXT NOT NULL,start TEXT NOT NULL,end TEXT NOT NULL,status TEXT NOT NULL,progress TEXT NOT NULL,error TEXT,created TEXT NOT NULL,finished TEXT);
  CREATE TABLE IF NOT EXISTS roi_placement_subscriptions(account TEXT NOT NULL,campaign TEXT NOT NULL,touched TEXT NOT NULL,last_attempt TEXT,PRIMARY KEY(account,campaign));`);
+ db.exec('CREATE TABLE IF NOT EXISTS roi_placement_auto_cycles(kind TEXT NOT NULL,source TEXT NOT NULL,slot TEXT NOT NULL,PRIMARY KEY(kind,source));');
+ const attempted=(kind,source,slot)=>db.prepare('SELECT slot FROM roi_placement_auto_cycles WHERE kind=? AND source=?').get(kind,source)?.slot===slot;
+ const mark=(kind,source,slot)=>db.prepare('INSERT OR REPLACE INTO roi_placement_auto_cycles VALUES (?,?,?)').run(kind,source,slot);
  db.prepare("UPDATE roi_placement_jobs SET status='error',error='Coleta interrompida pelo reinício. Os dados anteriores foram preservados.',finished=? WHERE status='running'").run(new Date(clock()).toISOString());
  const stamp=()=>new Date(clock()).toISOString(),source=(account,campaign)=>account+':'+campaign;
  async function validate(body){const {account,campaign,start,end}=body;dateRange(start,end);if(end>today()||typeof account!=='string'||!/^\d{10}$/.test(account)||typeof campaign!=='string'||!/^\d{1,20}$/.test(campaign))throw new AdsError('Conta, campanha ou período inválido.',{status:400});const data=await catalog(),selected=data.accounts.find(a=>a.id===account);if(!selected)throw new AdsError('Conta indisponível para este painel.',{status:403});return {account: selected,data,networks:data.networks.filter(n=>settings().networks.includes(n.id))};}
@@ -85,38 +90,44 @@ export function createPlacements(db,{google,admanager,catalog,settings,warehouse
   }
   return ok;
  }
- async function collect(id,body,account,networks,force,groupsOnly=false){
+ async function collect(id,body,account,networks,force,groupsOnly=false,autoHourlySlot=null){
   const progress=text=>db.prepare('UPDATE roi_placement_jobs SET progress=? WHERE id=?').run(text,id);let error=false;
   try{
    if(groupsOnly)error=!(await collectGroupCosts(body,account,force,progress));
    const adsPlan=groupsOnly?[]:plan('ads',source(body.account,body.campaign),body.start,body.end,force);
    for(const range of adsPlan){progress('Consultando placements do Google Ads…');try{await adsRange(account,body.campaign,range);}catch(e){fail('ads',source(body.account,body.campaign),range,e instanceof AdsError&&e.status===400?e.message:'Não foi possível atualizar os placements do Google Ads.');error=true;}}
-   for(const network of networks){const ranges=plan('gam',network.id,body.start,body.end,force);if(!ranges.length)continue;progress('Consultando utm_content do Ad Manager…');let key;try{key=(await admanager.keys(network.id)).find(k=>k.name==='utm_content'&&k.reportableType!=='OFF');}catch{}
+   for(const network of networks){if(autoHourlySlot&&attempted('gam',network.id,autoHourlySlot))continue;if(autoHourlySlot)mark('gam',network.id,autoHourlySlot);const ranges=plan('gam',network.id,body.start,body.end,force);if(!ranges.length)continue;progress('Consultando utm_content do Ad Manager…');let key;try{key=(await admanager.keys(network.id)).find(k=>k.name==='utm_content'&&k.reportableType!=='OFF');}catch{}
     for(const range of ranges){if(!key){fail('gam',network.id,range,'utm_content não está disponível para relatório nesta rede. Confira a configuração e o acesso.');error=true;continue;}try{await gamRange(network,range,key);}catch{fail('gam',network.id,range,'Não foi possível atualizar a receita por utm_content. Os dados anteriores foram preservados.');error=true;}}
    }
    try{const result=await loadRates(body.start,body.end);warehouse.saveRates(result);}catch{/* Existing daily rates stay valid; absent FX keeps monetary metrics unavailable. */}
    db.prepare("UPDATE roi_placement_jobs SET status=?,progress='Concluído',error=?,finished=? WHERE id=?").run(error?'error':'done',error?'Uma ou mais fontes não foram atualizadas. Consulte os avisos do bloco.':null,stamp(),id);
   }catch{db.prepare("UPDATE roi_placement_jobs SET status='error',error='Não foi possível concluir a atualização. Os dados anteriores foram preservados.',finished=? WHERE id=?").run(stamp(),id);}finally{active=false;}
  }
- async function launch(body,{force=false,groupsOnly=false}={}){
+ async function launch(body,{force=false,groupsOnly=false,autoHourlySlot=null}={}){
   const {account,networks}=await validate(body);if(!networks.length)throw new AdsError('Selecione as redes Ad Manager nas fontes do ROI.',{status:409});if(stopped)throw new AdsError('Serviço em encerramento.',{status:503});
   const known=db.prepare("SELECT json_extract(data,'$.campaign_type') type FROM roi_daily_facts WHERE kind='ads' AND source=? AND json_extract(data,'$.campaign')=? AND json_extract(data,'$.campaign_type') IS NOT NULL LIMIT 1").get(body.account,body.campaign);if(known&&!['DISPLAY','DEMAND_GEN'].includes(known.type))throw new AdsError('Este relatório está disponível para campanhas de Display e Geração de Demanda.',{status:400});
   const own=db.prepare("SELECT id FROM roi_placement_jobs WHERE account=? AND campaign=? AND status='running'").get(body.account,body.campaign);if(own)return {id:own.id};if(active)throw new AdsError('Há outra coleta de placements em andamento. Aguarde e tente novamente.',{status:409});
-  if(!groupsOnly)db.prepare('INSERT INTO roi_placement_subscriptions VALUES (?,?,?,NULL) ON CONFLICT(account,campaign) DO UPDATE SET touched=excluded.touched').run(body.account,body.campaign,stamp());
+  if(!groupsOnly&&!autoHourlySlot)db.prepare('INSERT INTO roi_placement_subscriptions VALUES (?,?,?,NULL) ON CONFLICT(account,campaign) DO UPDATE SET touched=excluded.touched').run(body.account,body.campaign,stamp());
   const needed=groupsOnly||plan('ads',source(body.account,body.campaign),body.start,body.end,force).length||networks.some(n=>plan('gam',n.id,body.start,body.end,force).length);if(!needed)return {id:null};
   active=true;const id=randomBytes(16).toString('hex');db.prepare("INSERT INTO roi_placement_jobs VALUES (?,?,?,?,?,'running','Preparando coleta…',NULL,?,NULL)").run(id,body.account,body.campaign,body.start,body.end,stamp());
-  void collect(id,body,account,networks,force,groupsOnly);return {id};
+  pending=collect(id,body,account,networks,force,groupsOnly,autoHourlySlot);void pending;return {id};
  }
  async function tick(){
-  if(!isAutoEnabled()||stopped||active||isBusy())return;
-  const [day,hour]=saoPauloHour.format(clock()).split(' ');
-  if(hour!=='05')return;
-  const cutoff=new Date(day+'T05:00:00-03:00').toISOString();
-  const campaign=db.prepare('SELECT account,campaign FROM roi_placement_subscriptions WHERE last_attempt IS NULL OR last_attempt<? ORDER BY last_attempt,touched LIMIT 1').get(cutoff);
-  if(!campaign)return;
-  db.prepare('UPDATE roi_placement_subscriptions SET last_attempt=? WHERE account=? AND campaign=?').run(stamp(),campaign.account,campaign.campaign);
-  await launch({...campaign,start:shiftDay(day,-6),end:day});
+  if(stopped||active||ticking||isBusy()||(!isAutoEnabled()&&!hourlyEnabled()))return;
+  ticking=true;let progressed=false;
+  try{
+   const [day,hour]=saoPauloHour.format(clock()).split(' '),selected=settings();if(!selected.networks?.length)return;
+   const cutoff=new Date(day+'T05:00:00-03:00').toISOString();
+   const daily=isAutoEnabled()&&hour==='05'?db.prepare('SELECT account,campaign FROM roi_placement_subscriptions WHERE last_attempt IS NULL OR last_attempt<? ORDER BY last_attempt,touched').all(cutoff).find(c=>!selected.accounts||selected.accounts.includes(c.account)):null;
+   if(daily){db.prepare('UPDATE roi_placement_subscriptions SET last_attempt=? WHERE account=? AND campaign=?').run(stamp(),daily.account,daily.campaign);progressed=true;await launch({...daily,start:shiftDay(day,-6),end:day});if(pending)await pending;return;}
+   const slot=hourlyEnabled()?cycleSlot():null;if(!slot||!selected.accounts?.length)return;
+   const candidates=db.prepare("SELECT DISTINCT source account,json_extract(data,'$.campaign') campaign FROM roi_daily_facts WHERE kind='ads' AND day=? AND json_extract(data,'$.campaign_type') IN ('DISPLAY','DEMAND_GEN') AND json_extract(data,'$.cost')>0").all(day).filter(c=>selected.accounts.includes(c.account)&&/^\d{1,20}$/.test(c.campaign||'')&&!attempted('campaign',source(c.account,c.campaign),slot));
+   candidates.sort((a,b)=>{const previous=c=>db.prepare("SELECT slot FROM roi_placement_auto_cycles WHERE kind='campaign' AND source=?").get(source(c.account,c.campaign))?.slot||'';return previous(a).localeCompare(previous(b))||a.account.localeCompare(b.account)||a.campaign.localeCompare(b.campaign);});
+   const campaign=candidates[0];if(!campaign)return;mark('campaign',source(campaign.account,campaign.campaign),slot);progressed=true;
+   await launch({...campaign,start:day,end:day},{autoHourlySlot:slot});if(pending)await pending;
+  }finally{ticking=false;if(progressed&&hourlyEnabled()&&!stopped){clearTimeout(drain);drain=setTimeout(()=>void tick().catch(()=>{}),1000);drain.unref?.();}}
  }
+
  async function grid(body,options={}){const range=placementGridPeriod(body),days=[];for(const date of daysBetween(range.start,range.end))days.push({date,report:await read({...range,start:date,end:date},options)});return placementGrid({...range,days});}
- return {read,launch,grid,gridScope:placementGridPeriod,tick,activeJobs:()=>Number(active),start(){if(autoSync===false||timer||stopped)return;initial=setTimeout(()=>void tick().catch(()=>{}),20000);initial.unref?.();timer=setInterval(()=>void tick().catch(()=>{}),60000);timer.unref?.();},stop(){stopped=true;clearTimeout(initial);clearInterval(timer);}};
+ return {read,launch,grid,gridScope:placementGridPeriod,tick,activeJobs:()=>Number(active||ticking),start(){if((autoSync===false&&hourlySync===false)||timer||stopped)return;initial=setTimeout(()=>void tick().catch(()=>{}),20000);initial.unref?.();timer=setInterval(()=>void tick().catch(()=>{}),60000);timer.unref?.();},stop(){stopped=true;clearTimeout(initial);clearTimeout(drain);clearInterval(timer);}};
 }

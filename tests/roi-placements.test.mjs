@@ -131,3 +131,29 @@ test('manual group collection stores daily total costs, never subscribes automat
  f.state.groupFail=true;await f.service.launch(scope,{force:true,groupsOnly:true});await done(f);result=await f.service.read(scope,{groupsOnly:true});assert.equal(result.complete,false);assert.equal(result.rows.find(r=>r.id==='123').cost,10);assert.equal(result.rows.find(r=>r.id==='123').profit,null);assert.ok(!JSON.stringify(result).includes('private-group-error'));
  }finally{f.service.stop();f.db.close();}
 });
+
+
+test('hourly placements collect today for selected spending campaigns, reuse GAM once per cycle, and obey pause',async()=>{
+ let enabled=false,busy=false,slot='cycle-1',time=Date.parse(day+'T15:00:00Z');const options={hourlySync:()=>enabled,hourlyCycle:()=>slot,isBusy:()=>busy,clock:()=>time,settings:()=>({accounts:[account],networks:['9']})};const f=fixture('DISPLAY',options);try{
+ f.warehouse.saveSource('ads',account,day,day,[{account,campaign,date:day,campaign_type:'DISPLAY',cost:10},{account,campaign:'12',date:day,campaign_type:'DEMAND_GEN',cost:2},{account,campaign:'44',date:day,campaign_type:'SEARCH',cost:20},{account,campaign:'45',date:day,campaign_type:'DISPLAY',cost:0}]);f.warehouse.saveSource('ads','1111111111',day,day,[{account:'1111111111',campaign:'99',date:day,campaign_type:'DISPLAY',cost:10}]);
+ await f.service.tick();assert.equal(f.calls.length,0);enabled=true;busy=true;await f.service.tick();assert.equal(f.calls.length,0);busy=false;await f.service.tick();
+ assert.equal(f.calls.filter(q=>q.includes('FROM group_placement_view')).length,1);time+=31*60000;await f.service.tick();assert.equal(f.calls.filter(q=>q.includes('FROM group_placement_view')).length,2);assert.equal(f.calls.filter(q=>q==='gam').length,1);
+ assert.ok(f.db.prepare('SELECT start,end FROM roi_placement_jobs').all().every(r=>r.start===day&&r.end===day));assert.equal(f.db.prepare('SELECT count(*) n FROM roi_placement_subscriptions').get().n,0);
+ const before=f.calls.length;await f.service.tick();assert.equal(f.calls.length,before);enabled=false;slot='cycle-2';time+=3600000;await f.service.tick();assert.equal(f.calls.length,before);enabled=true;await f.service.tick();assert.equal(f.calls.filter(q=>q.includes('FROM group_placement_view')).length,3);
+ }finally{f.service.stop();f.db.close();}
+});
+
+test('hourly attempts persist through restarts and failed GAM is not automatically retried within the cycle',async()=>{
+ let slot='cycle-1',time=Date.parse(day+'T15:00:00Z');const options={hourlySync:true,hourlyCycle:()=>slot,clock:()=>time,settings:()=>({accounts:[account],networks:['9']})};const f=fixture('DISPLAY',options);let restarted;try{
+ f.warehouse.saveSource('ads',account,day,day,[{account,campaign,date:day,campaign_type:'DISPLAY',cost:10}]);f.state.fail=true;await f.service.tick();const before=f.calls.length;await f.service.tick();assert.equal(f.calls.length,before);f.service.stop();
+ restarted=createPlacements(f.db,{google:f.google,admanager:f.admanager,catalog:async()=>({accounts:[{id:account}],networks:[network]}),warehouse:f.warehouse,loadRates:async()=>({}),...options});await restarted.tick();assert.equal(f.calls.length,before);slot='cycle-2';time+=3600000;await restarted.tick();assert.ok(f.calls.length>before);assert.equal(f.calls.filter(q=>q==='gam').length,2);
+ }finally{restarted?.stop();f.service.stop();f.db.close();}
+});
+
+test('automation settings expose hourly placements disabled by default, persist selection and protect admin writes',async()=>{
+ const f=fixture(),api=createROIAPI({db:f.db},{google:f.google,admanager:f.admanager,autoSync:false}),admin={role:'admin'},url='https://roi.test/apps/roi/api/automacoes';const request=(body,origin='https://roi.test')=>new Request(url,{method:body?'POST':'GET',headers:{Origin:origin,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});try{
+ const initial=await(await api(request(),admin)).json();assert.equal(initial.placements_hourly,false);const legacy={ads:false,gam:false,history:false,placements:false,analysis:false,script:false};f.warehouse.putMeta('automation_settings',legacy);const migrated=await(await api(request(),admin)).json();assert.equal(migrated.placements_hourly,false);
+ const input={...legacy,placements_hourly:true};assert.equal((await api(request(input),admin)).status,200);assert.equal((await(await api(request(),admin)).json()).placements_hourly,true);assert.equal(f.calls.length,0);assert.equal((await api(request(input),{role:'reader',grants:[]})).status,403);assert.equal((await api(request(input,'https://evil.test'),admin)).status,403);
+ await api(request({...input,placements_hourly:false}),admin);assert.equal((await(await api(request(),admin)).json()).placements_hourly,false);
+ }finally{api.stopAuto();f.service.stop();f.db.close();}
+});
