@@ -1,3 +1,4 @@
+import {bindReportPeriod} from './report-period.js';
 const byId=id=>document.getElementById(id);
 const form=byId('push-period'),status=byId('push-status'),refresh=byId('push-refresh'),body=byId('push-rows');
 const siteFilter=byId('push-site'),providerFilter=byId('push-provider'),typeFilter=byId('push-type'),search=byId('push-search');
@@ -95,3 +96,5 @@ refresh.addEventListener('click',async()=>{
  }catch(error){status.textContent=error.message;refresh.disabled=false;}
 });
 void load(selectedPeriod());
+
+bindReportPeriod(form,document.getElementById('push-preset'));

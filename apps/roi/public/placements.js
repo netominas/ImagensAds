@@ -31,7 +31,7 @@ export function placementsPanel({api,readOnly=false}){
  function dateInputs(scope){
   const today=placementPeriod('today').end;$('placements-start').max=today;$('placements-end').max=today;
   if(!scope)return;$('placements-start').value=scope.start;$('placements-end').value=scope.end;
-  $('placements-preset').value=['today','yesterday','7'].find(p=>{const range=placementPeriod(p);return range.start===scope.start&&range.end===scope.end;})||'custom';
+  $('placements-preset').value=['today','yesterday','7','14'].find(p=>{const range=placementPeriod(p);return range.start===scope.start&&range.end===scope.end;})||'custom';
  }
  function changeContext(scope){context=scope?{...scope}:null;version++;clearTimeout(timer);data=null;busy=false;message('');render();controls();if(scope)void load();}
  function applyDates(){if(!context)return;try{const range=validatePlacementPeriod($('placements-start').value,$('placements-end').value);ownPeriod=true;dateInputs(range);changeContext({...context,...range});}catch(e){message(e.message);}}

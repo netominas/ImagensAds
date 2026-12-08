@@ -1,3 +1,4 @@
+import {bindReportPeriod} from './report-period.js';
 const $=id=>document.getElementById(id);
 const form=$('script-period'),upload=$('script-import'),status=$('script-status');
 const currency=new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'});
@@ -68,3 +69,5 @@ $('script-token').onsubmit=event=>{
  });
 };
 void run(()=>report());
+
+bindReportPeriod(form,document.getElementById('script-preset'));

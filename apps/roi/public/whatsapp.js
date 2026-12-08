@@ -107,7 +107,7 @@ const period=()=>Object.fromEntries(new FormData(form));
 form.addEventListener('submit',event=>{event.preventDefault();void load(period());});
 byId('whatsapp-preset').addEventListener('change',event=>{
  const preset=event.target.value;if(preset==='custom')return;
- form.elements.start.value=preset==='7'?shift(-6):preset==='yesterday'?shift(-1):today;
+ form.elements.start.value=preset==='14'?shift(-13):preset==='7'?shift(-6):preset==='yesterday'?shift(-1):today;
  form.elements.end.value=preset==='yesterday'?shift(-1):today;
  void load(period());
 });

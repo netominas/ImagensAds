@@ -32,3 +32,12 @@ test('placement presets follow Sao Paulo dates, include today in seven days and 
  assert.deepEqual(validatePlacementPeriod('2026-10-01','2026-10-27',now),{start:'2026-10-01',end:'2026-10-27'});
  for(const range of [['2026-02-30','2026-03-01'],['2026-10-28','2026-10-28'],['2026-10-27','2026-10-26'],['2026-01-01','2026-10-27']])assert.throws(()=>validatePlacementPeriod(...range,now));
 });
+
+test('fourteen-day periods include today, span calendar boundaries and retain their preset after reload',()=>{
+ for(const [time,start,end]of [
+  ['2026-12-08T12:00:00Z','2026-11-25','2026-12-08'],
+  ['2027-01-02T12:00:00Z','2026-12-20','2027-01-02'],
+  ['2024-03-05T12:00:00Z','2024-02-21','2024-03-05'],
+  ['2026-12-09T01:00:00Z','2026-11-25','2026-12-08']
+ ]){const now=new Date(time);assert.deepEqual(placementPeriod('14',now),{start,end});assert.equal((Date.parse(end)-Date.parse(start))/86400000+1,14);assert.deepEqual(reportPeriod(url('?start='+start+'&end='+end),now),{start,end,preset:'14'});}
+});

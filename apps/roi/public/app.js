@@ -7,7 +7,7 @@ import {roiGridPanel} from './roi-grid.js';
 import {placementsPanel} from './placements.js';
 import {campaignAnalysisPanel} from './campaign-analysis.js';
 import {stickyReportHeader} from './sticky-report.js';
-import {reportPeriod,previousMonth} from './report-period.js';
+import {reportPeriod,previousMonth,placementPeriod} from './report-period.js';
 import {paymentPanel} from './payments.js';
 import {recentChanges,changesOnDate} from './recent-changes.js';
 import {budgetEditor} from './budget-editor.js';
@@ -77,7 +77,7 @@ function showReportNotices(messages) {
 }
 function notices(){if(state.view==='networks'){showReportNotices(state.messages);return;}const messages=[...state.messages,...(state.run?.result?.warnings||[])];if(state.run?.result?.rows?.some(r=>!Array.isArray(r.gam_original)))messages.unshift('Sincronize para carregar eCPM, CPC e PMR. Este relatório foi salvo antes da inclusão dessas métricas.');if(state.run?.result?.rows?.some(r=>!Array.isArray(r.ads_original)))messages.unshift('Sincronize para carregar Taxa de conversão e Custo por conversão do Google Ads.');if(state.archive&&scopeChanged())messages.unshift('Este é um relatório histórico. Selecione Dados atuais para consultar o banco com outros filtros.');if(!state.archive&&state.run&&scopeChanged()&&!state.loading)messages.unshift('Os filtros diferem do período exibido. Confira as datas e as fontes selecionadas.');if(state.run?.result?.partial)messages.unshift(state.archive?'Coleta incompleta neste relatório histórico. Selecione Dados atuais para consultar o banco.':'Há fontes com dias pendentes. Os registros completos mantêm lucro e ROI; os demais aguardam cobertura e conciliação. Consulte os avisos e a cobertura das fontes.');showReportNotices(messages);}
 function scopeChanged(){if(!state.run)return false;const c=state.run.config;return $('start').value!==c.start||$('end').value!==c.end||JSON.stringify(selectValues('accounts').sort())!==JSON.stringify([...c.accounts].sort())||JSON.stringify(selectValues('networks').sort())!==JSON.stringify([...c.networks].sort());}
-function dates(){const preset=$('period').value;if(preset==='custom')return;if(preset==='last_month'){const range=previousMonth();$('start').value=range.start;$('end').value=range.end;return;}const end=new Date();if(!['today','7'].includes(preset))end.setDate(end.getDate()-1);const start=new Date(end);if(preset==='month')start.setDate(1);else if(!['today','yesterday'].includes(preset))start.setDate(end.getDate()-Number(preset)+1);$('start').value=iso(start);$('end').value=iso(end);}
+function dates(){const preset=$('period').value;if(preset==='custom')return;if(preset==='14'){const range=placementPeriod('14');$('start').value=range.start;$('end').value=range.end;return;}if(preset==='last_month'){const range=previousMonth();$('start').value=range.start;$('end').value=range.end;return;}const end=new Date();if(!['today','7'].includes(preset))end.setDate(end.getDate()-1);const start=new Date(end);if(preset==='month')start.setDate(1);else if(!['today','yesterday'].includes(preset))start.setDate(end.getDate()-Number(preset)+1);$('start').value=iso(start);$('end').value=iso(end);}
 function busy(value){state.busy=value;$('sync').disabled=value||!state.catalog;$('progress').hidden=!value;}
 function campaignPath(selected=''){return '/apps/roi/'+(selected?'?'+new URLSearchParams({site:selected}):'');}
 const dailyView=()=>['campaign','site-daily'].includes(state.view);
