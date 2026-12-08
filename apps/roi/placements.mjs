@@ -1,3 +1,4 @@
+import {importPlacementAccount} from './placement-import.mjs';
 import {placementGridPeriod,placementGrid} from './placement-grid.mjs';
 import {randomBytes} from 'node:crypto';
 import {AdsError} from '../google-ads/client.mjs';
@@ -138,5 +139,5 @@ export function createPlacements(db,{google,admanager,catalog,settings,warehouse
  }
 
  async function grid(body,options={}){const range=placementGridPeriod(body),days=[];for(const date of daysBetween(range.start,range.end))days.push({date,report:await read({...range,start:date,end:date},options)});return placementGrid({...range,days});}
- return {read,launch,grid,gridScope:placementGridPeriod,tick,activeJobs:()=>Number(active||ticking),start(){if((autoSync===false&&hourlySync===false)||timer||stopped)return;initial=setTimeout(()=>void tick().catch(()=>{}),20000);initial.unref?.();timer=setInterval(()=>void tick().catch(()=>{}),60000);timer.unref?.();},stop(){stopped=true;clearTimeout(initial);clearTimeout(drain);clearInterval(timer);}};
+ return {importAccount:(account,start,end)=>importPlacementAccount({google,db,save,fail,account,start,end}),async importNetwork(network,start,end){try{const key=(await admanager.keys(network.id)).find(k=>k.name==='utm_content'&&k.reportableType!=='OFF');if(!key)throw new AdsError('utm_content não está habilitada para relatórios nesta rede.',{status:422});await gamRange(network,{start,end},key);}catch(error){fail('gam',network.id,{start,end},'Não foi possível importar a receita por utm_content. Dados anteriores preservados.');throw error;}},read,launch,grid,gridScope:placementGridPeriod,tick,activeJobs:()=>Number(active||ticking),start(){if((autoSync===false&&hourlySync===false)||timer||stopped)return;initial=setTimeout(()=>void tick().catch(()=>{}),20000);initial.unref?.();timer=setInterval(()=>void tick().catch(()=>{}),60000);timer.unref?.();},stop(){stopped=true;clearTimeout(initial);clearTimeout(drain);clearInterval(timer);}};
 }

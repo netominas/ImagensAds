@@ -87,5 +87,5 @@ export function createWhatsAppReport(db,{warehouse,admanager,networks,deductions
   void collect(selection,start,end).catch(()=>{job={running:false,start,end,message:'A consulta foi interrompida. Os dados válidos foram preservados.'};});
   return job;
  }
- return {report,refresh,activeJobs:()=>job?.running?1:0};
+ return {async importNetwork(network,start,end){if(job?.running)throw new AdsError('Já existe uma coleta deste relatório em andamento.',{status:409});job={running:true,start,end};await collect([network],start,end);const days=warehouse.sourceDays('gam-whatsapp',network.id,start,end);if(days.some(d=>d.error)||!days.length)throw new AdsError(days.find(d=>d.error)?.error||'Coleta não concluída.',{status:422});},report,refresh,activeJobs:()=>job?.running?1:0};
 }
