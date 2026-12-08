@@ -123,10 +123,20 @@ test('group ROI uses actual group totals, isolates custom periods and never attr
  assert.equal(adgroupRevenueReport({...input,groupTotals:[],adgroup:'123'}).rows[0].cost,0);assert.equal(adgroupRevenueReport({...input,groupTotals:[],adgroup:'123'}).rows[0].roi,null);
 });
 
+test('group channel cost per conversion weights native conversions, isolates groups and leaves missing metrics unavailable',()=>{
+ const metric=(conversions,cpa)=>({clicks:10,average_cpc:1,interactions:10,conversion_rate:.5,conversions,cost_per_conversion:cpa});
+ const input={...scope,costComplete:true,gamComplete:true,placementComplete:true,groupTotals:[],ads:[ads({adgroup:'123',ads_metrics:metric(2,5)}),ads({adgroup:'123',ads_metrics:metric(.5,20)}),ads({adgroup:'456',ads_metrics:metric(1,99)}),ads({adgroup:'123',placement:'missing.com',ads_metrics:undefined})],revenues:[gam({utm:campaign+'_123_portal.com'}),gam({utm:campaign+'_456_portal.com'})]};
+ const result=adgroupRevenueReport(input),first=result.rows.find(r=>r.id==='123');
+ assert.equal(first.placements.find(r=>r.placement==='portal.com').cost_per_conversion,8);
+ assert.equal(first.placements.find(r=>r.placement==='missing.com').cost_per_conversion,null);
+ assert.equal(result.rows.find(r=>r.id==='456').placements[0].cost_per_conversion,99);
+ const zero=adgroupRevenueReport({...input,ads:[ads({adgroup:'123',ads_metrics:metric(0,0)})]});assert.equal(zero.rows.find(r=>r.id==='123').placements[0].cost_per_conversion,null);
+});
+
 test('manual group collection stores daily total costs, never subscribes automation and preserves failed facts',async()=>{
  const f=fixture('DISPLAY',{baseline:()=>({revenue:100})});try{
  f.admanager.report=async()=>({mode:'CUSTOM_CRITERIA',rows:[csv({'Dimension.CUSTOM_CRITERIA':'utm_content='+campaign+'_123_portal.com'}),csv({'Column.AD_EXCHANGE_LINE_ITEM_LEVEL_REVENUE':'2000000'})]});
- await f.service.launch(scope,{force:true,groupsOnly:true});await done(f);let result=await f.service.read(scope,{groupsOnly:true});assert.equal(result.complete,true);const row=result.rows.find(r=>r.id==='123');assert.equal(row.cost,10);assert.equal(row.profit,10);assert.equal(row.name,'Grupo um');assert.equal(row.placements[0].cost,10);assert.equal(row.placements[0].profit,10);f.db.prepare("UPDATE roi_placement_days SET error='Falha de teste' WHERE kind='adgroup-placement'").run();const staleDetails=await f.service.read(scope,{groupsOnly:true});assert.equal(staleDetails.rows.find(r=>r.id==='123').profit,10);assert.equal(staleDetails.rows.find(r=>r.id==='123').placements[0].profit,null);assert.equal(result.rows.find(r=>r.id===null).cost,null);
+ await f.service.launch(scope,{force:true,groupsOnly:true});await done(f);let result=await f.service.read(scope,{groupsOnly:true});assert.equal(result.complete,true);const row=result.rows.find(r=>r.id==='123');assert.equal(row.cost,10);assert.equal(row.profit,10);assert.equal(row.name,'Grupo um');assert.equal(row.placements[0].cost,10);assert.equal(row.placements[0].profit,10);assert.equal(row.placements[0].cost_per_conversion,5);f.db.prepare("UPDATE roi_placement_days SET error='Falha de teste' WHERE kind='adgroup-placement'").run();const staleDetails=await f.service.read(scope,{groupsOnly:true});assert.equal(staleDetails.rows.find(r=>r.id==='123').profit,10);assert.equal(staleDetails.rows.find(r=>r.id==='123').placements[0].profit,null);assert.equal(result.rows.find(r=>r.id===null).cost,null);
  assert.equal(f.db.prepare('SELECT count(*) n FROM roi_placement_subscriptions').get().n,0);assert.equal(f.calls.filter(q=>q.includes('FROM group_placement_view')).length,1);assert.equal(f.calls.filter(q=>q.includes('FROM ad_group WHERE')).length,1);const before=f.calls.length;await f.service.read(scope,{groupsOnly:true});assert.equal(f.calls.length,before);
  f.state.groupFail=true;await f.service.launch(scope,{force:true,groupsOnly:true});await done(f);result=await f.service.read(scope,{groupsOnly:true});assert.equal(result.complete,false);assert.equal(result.rows.find(r=>r.id==='123').cost,10);assert.equal(result.rows.find(r=>r.id==='123').profit,null);assert.ok(!JSON.stringify(result).includes('private-group-error'));
  }finally{f.service.stop();f.db.close();}
