@@ -41,11 +41,12 @@ export async function discover(google){
    if(c.manager)managers.push(item);else found.set(item.id,item);
   }
  }catch{warnings.push(`Não foi possível consultar o acesso direto ${id}.`);}}
+ const managerIndex=new Map(managers.map(m=>[m.id,m]));
  for(const m of managers){try{for(const row of await google.search(m.id,'SELECT customer_client.id, customer_client.descriptive_name, customer_client.manager, customer_client.status, customer_client.currency_code, customer_client.time_zone FROM customer_client',m.id)){
-  const c=row.customerClient;if(c.manager||found.has(String(c.id)))continue;
+  const c=row.customerClient;if(c.manager){if(!managerIndex.has(String(c.id)))managerIndex.set(String(c.id),{id:String(c.id),name:c.descriptiveName||String(c.id),manager:true,status:c.status,currency:c.currencyCode,timezone:c.timeZone,mcc:m.id,mcc_name:m.name});continue;}if(found.has(String(c.id)))continue;
   found.set(String(c.id),{id:String(c.id),name:c.descriptiveName||'Sem nome',manager:false,status:c.status,currency:c.currencyCode,timezone:c.timeZone,mcc:m.id,mcc_name:m.name});
  }}catch{warnings.push(`Não foi possível listar ${m.name}.`);}}
- return {accounts:[...found.values()].sort((a,b)=>(a.status!=='ENABLED')-(b.status!=='ENABLED')||a.name.localeCompare(b.name,'pt-BR')),managers,warnings,updated_at:new Date().toISOString()};
+ return {accounts:[...found.values()].sort((a,b)=>(a.status!=='ENABLED')-(b.status!=='ENABLED')||a.name.localeCompare(b.name,'pt-BR')),managers:[...managerIndex.values()],warnings,updated_at:new Date().toISOString()};
 }
 export async function campaignReport(google,account,start,end){
  for(const d of [start,end])if(!/^\d{4}-\d{2}-\d{2}$/.test(d)||Number.isNaN(Date.parse(d))||new Date(d).toISOString().slice(0,10)!==d)throw new AdsError('Datas inválidas.',{status:400});

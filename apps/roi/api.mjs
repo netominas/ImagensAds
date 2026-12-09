@@ -62,7 +62,13 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
  async function refreshCatalog(){
   if(catalogPending)return catalogPending;
   catalogPending=(async()=>{const [ads,foundNetworks]=await Promise.all([discover(google),admanager.networks()]);const networks=foundNetworks.map(n=>({...n,available:true}));const prior=warehouse.meta('catalog'),selected=config();if(prior&&selected){for(const account of prior.accounts)if(selected.accounts.includes(account.id)&&!ads.accounts.some(a=>a.id===account.id))ads.accounts.push({...account,status:'UNAVAILABLE'});for(const network of prior.networks)if(selected.networks.includes(network.id)&&!networks.some(n=>n.id===network.id))networks.push({...network,available:false});}
-  const data={accounts:ads.accounts,networks,warnings:ads.warnings,networks_updated_at:new Date().toISOString(),updated_at:new Date().toISOString(),seeded:false};warehouse.putMeta('catalog',data);return data;})();try{return await catalogPending;}finally{catalogPending=null;}
+  const data={accounts:ads.accounts,managers:ads.managers,networks,warnings:ads.warnings,networks_updated_at:new Date().toISOString(),updated_at:new Date().toISOString(),seeded:false};warehouse.putMeta('catalog',data);return data;})();try{return await catalogPending;}finally{catalogPending=null;}
+ }
+ async function refreshAccounts(){
+  if(catalogPending)return catalogPending;
+  catalogPending=(async()=>{const prior=warehouse.meta('catalog')||{accounts:[],networks:[]},ads=await discover(google),selected=config();
+   for(const account of prior.accounts)if((selected?.accounts.includes(account.id)||ads.warnings.length)&&!ads.accounts.some(a=>a.id===account.id))ads.accounts.push({...account,status:'UNAVAILABLE'});
+   const data={...prior,accounts:ads.accounts,managers:ads.managers,warnings:ads.warnings,updated_at:new Date().toISOString()};warehouse.putMeta('catalog',data);return {...data,settings:config(),links:links()};})();try{return await catalogPending;}finally{catalogPending=null;}
  }
  async function catalog(){return warehouse.meta('catalog')||await refreshCatalog();}
  const payments=createPayments(db,{google,admanager,catalog});
@@ -310,6 +316,7 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
    if(path==='/budget-preview'&&method==='POST')return authJSON(await budgets.preview(body));
    if(path==='/budget-apply'&&method==='POST')return authJSON(await budgets.apply(body));
    if(path==='/campaign-changes'){campaignChanges.scope(body.account,body.campaign);if(!(await catalog()).accounts.some(a=>a.id===body.account))throw new AdsError('Conta indisponível para este painel.',{status:403});return authJSON(method==='DELETE'?campaignChanges.remove(body):campaignChanges.save(body));}
+   if(path==='/catalog/refresh'&&method==='POST'){if(user?.role!=='admin')return authJSON({error:'Acesso exclusivo do administrador.'},403);return authJSON(await refreshAccounts());}
    if(path==='/networks/refresh'&&method==='POST')return authJSON(await refreshNetworks());
    if(path==='/payments/refresh'&&method==='POST')return authJSON(await payments.refresh());
    if(path==='/settings'&&method==='POST'){const selected=scopeFrom(body,await catalog(),{dates:false});db.prepare('INSERT OR REPLACE INTO roi_settings VALUES (1,?)').run(JSON.stringify(selected));return authJSON({settings:selected});}
