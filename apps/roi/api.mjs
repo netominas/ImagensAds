@@ -11,6 +11,7 @@ import {createCampaignAnalysis} from './campaign-analysis.mjs';
 import {canCampaign,canAccount,canWhatsApp} from '../../lib/users.mjs';
 import {readerReport} from './reader.mjs';
 import {createPayments} from './payments.mjs';
+import {createCampaignDates} from './campaign-dates.mjs';
 import {createCPAs} from './cpas.mjs';
 import {createBudgets} from './budgets.mjs';
 import {createCampaignChanges,changeTypes} from './campaign-changes.mjs';
@@ -44,6 +45,7 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
  CREATE TABLE IF NOT EXISTS roi_links (id TEXT PRIMARY KEY,network TEXT NOT NULL,site TEXT NOT NULL,utm TEXT NOT NULL,account TEXT NOT NULL,campaign TEXT NOT NULL,UNIQUE(network,site,utm));
  CREATE TABLE IF NOT EXISTS roi_settings (id INTEGER PRIMARY KEY CHECK(id=1),data TEXT NOT NULL);`);
  db.prepare("UPDATE roi_runs SET status='error',error='Sincronização interrompida pelo reinício. Os dados e relatórios anteriores foram preservados.' WHERE status='running'").run();
+ const campaignDates=createCampaignDates(db,google);
  const deductions=createDeductionSettings(db);
  const warehouse=createROIWarehouse(db),googleAdsLink=createGoogleAdsLinks(db,google),campaignChanges=createCampaignChanges(db);
  const automationDefaults={ads:autoSync,gam:autoSync,history:true,placements:false,placements_hourly:false,analysis:true,script:true};
@@ -91,8 +93,8 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
   for(const [field,available]of [['accounts',data.accounts],['networks',data.networks]])if(!Array.isArray(body[field])||!body[field].length||body[field].length>120||new Set(body[field]).size!==body[field].length||body[field].some(v=>!available.some(a=>a.id===v)))throw new AdsError('Selecione contas e redes disponíveis.',{status:400});
   return {...(dates?{start:body.start,end:body.end}:{}),accounts:body.accounts,networks:body.networks};
  }
- function getRun(rid){if(!/^[a-f0-9]{32}$/.test(rid||''))throw new AdsError('Sincronização inválida.',{status:400});const r=db.prepare('SELECT * FROM roi_runs WHERE id=?').get(rid);if(!r)throw new AdsError('Relatório não encontrado.',{status:404});return {...r,config:JSON.parse(r.config),result:r.result?applyDeductions(JSON.parse(r.result),deductions.read()):null};}
- function databaseReport(scope){const result=applyDeductions(warehouse.read(scope,links(),warehouse.meta('catalog')||{}),deductions.read());result.warnings.push(...(warehouse.meta('collection_warnings')||[]).filter(warning=>warning!==fxWarning));return {id:'database',database:true,status:'done',start:scope.start,end:scope.end,config:{...scope,links:links()},result};}
+ function getRun(rid){if(!/^[a-f0-9]{32}$/.test(rid||''))throw new AdsError('Sincronização inválida.',{status:400});const r=db.prepare('SELECT * FROM roi_runs WHERE id=?').get(rid);if(!r)throw new AdsError('Relatório não encontrado.',{status:404});return {...r,config:JSON.parse(r.config),result:r.result?campaignDates.enrich(applyDeductions(JSON.parse(r.result),deductions.read())):null};}
+ function databaseReport(scope){const result=campaignDates.enrich(applyDeductions(warehouse.read(scope,links(),warehouse.meta('catalog')||{}),deductions.read()));result.warnings.push(...(warehouse.meta('collection_warnings')||[]).filter(warning=>warning!==fxWarning));return {id:'database',database:true,status:'done',start:scope.start,end:scope.end,config:{...scope,links:links()},result};}
  function runningJob(){return db.prepare("SELECT id,progress FROM roi_runs WHERE status='running' ORDER BY created DESC LIMIT 1").get()||null;}
  function launch(scope,{mode='manual',plan=null}={}){
   if(active)throw new AdsError('Há uma atualização em andamento.',{status:409});active=true;
@@ -105,7 +107,7 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
   let data=warehouse.meta('catalog')||{accounts:[],networks:[],warnings:[]},catalogError='';if(getRun(run).config.mode==='manual'&&!plan)try{progress('Atualizando catálogo de contas e redes…');data=await refreshCatalog();}catch{catalogError='O catálogo não pôde ser atualizado; foram mantidas as fontes já conhecidas.';}
   const tasks=plan||[...scope.accounts.map(source=>({kind:'ads',source,start:scope.start,end:scope.end})),...scope.networks.map(source=>({kind:'gam',source,start:scope.start,end:scope.end}))];
   const ads=tasks.filter(t=>t.kind==='ads'),gam=tasks.filter(t=>t.kind==='gam');let cursor=0,done=0;
-  const collectAds=async()=>{for(;;){const task=ads[cursor++];if(!task)break;const account=data.accounts.find(a=>a.id===task.source);try{if(!account)throw Error('Fonte indisponível');const facts=await loadCosts(google,account,task.start,task.end);warehouse.saveSource('ads',task.source,task.start,task.end,facts);}catch(error){warehouse.failSource('ads',task.source,task.start,task.end,adsCollectionError(error));}done++;progress(`Google Ads: ${done} de ${ads.length} coletas concluídas`);}};
+  const collectAds=async()=>{for(;;){const task=ads[cursor++];if(!task)break;const account=data.accounts.find(a=>a.id===task.source);try{if(!account)throw Error('Fonte indisponível');const facts=await loadCosts(google,account,task.start,task.end);warehouse.saveSource('ads',task.source,task.start,task.end,facts);try{await campaignDates.capture(account,facts);}catch{/* Dates are independent from financial coverage. */}}catch(error){warehouse.failSource('ads',task.source,task.start,task.end,adsCollectionError(error));}done++;progress(`Google Ads: ${done} de ${ads.length} coletas concluídas`);}};
   const outcomes=await Promise.allSettled(Array.from({length:Math.min(3,ads.length)},collectAds));
   if(outcomes.some(outcome=>outcome.status==='rejected'))throw Error('Falha ao registrar a coleta do Google Ads.');
   const keysCache=new Map();
@@ -124,7 +126,7 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
   const data=warehouse.meta('catalog')||{accounts:[],networks:[]},account=data.accounts.find(a=>a.id===task.source),network=data.networks.find(n=>n.id===task.source),{start,end}=task;
   if(task.kind==='fx'){try{warehouse.saveRates(await rates(start,end));}catch{throw new AdsError(fxWarning,{status:502});}return;}
   if(task.kind.startsWith('ads-')&&!account||task.kind.startsWith('gam-')&&!network)throw new AdsError('Fonte não está mais disponível no catálogo.',{status:400});
-  if(task.kind==='ads-roi'){try{warehouse.saveSource('ads',account.id,start,end,await loadCosts(google,account,start,end));}catch(error){const message=adsCollectionError(error);warehouse.failSource('ads',account.id,start,end,message);throw new AdsError(message,{status:502});}return;}
+  if(task.kind==='ads-roi'){try{const facts=await loadCosts(google,account,start,end);warehouse.saveSource('ads',account.id,start,end,facts);try{await campaignDates.capture(account,facts);}catch{/* Dates are independent from financial coverage. */}}catch(error){const message=adsCollectionError(error);warehouse.failSource('ads',account.id,start,end,message);throw new AdsError(message,{status:502});}return;}
   if(task.kind==='ads-placements'){try{await placements.importAccount(account,start,end);}catch(error){throw new AdsError(adsCollectionError(error),{status:502});}return;}
   if(task.kind==='gam-roi'){try{const key=(await admanager.keys(network.id)).find(k=>k.name==='utm_campaign'&&k.reportableType!=='OFF');if(!key)throw new AdsError('utm_campaign não está habilitada nesta rede.',{status:422});const report=await admanager.report(network.id,{start,end,key:key.id,mode:String(key.reportableType).includes('DIMENSION')?'CUSTOM_DIMENSION':'CUSTOM_CRITERIA'});warehouse.saveSource('gam',network.id,start,end,revenueFacts(report,network));}catch(error){const message=error instanceof AdsError?error.message:'Não foi possível consultar a rede Ad Manager.';warehouse.failSource('gam',network.id,start,end,message);throw new AdsError(message,{status:502});}return;}
   if(task.kind==='gam-placements')return placements.importNetwork(network,start,end);

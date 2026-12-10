@@ -33,3 +33,14 @@ export function dailyReport(rows,rates={},start,end){
   return {gross_revenue:deductions.length?sum('gross_revenue'):revenue,revenue_share:sum('revenue_share'),company_tax:sum('company_tax'),...gamMetrics(gam_original,rates),...adsMetrics(ads_original,rates),ads_original,gam_original,date:day.date,cost,revenue,profit,roi:comparable&&cost>0?profit/cost:null,comparable};
  });
 }
+
+export function campaignDateInfo(row={}){
+ const value=row.created_at||row.campaign_start_at;if(typeof value!=='string'||!/^20\d{2}-\d{2}-\d{2}(?: |$)/.test(value))return null;
+ const date=value.slice(0,10),label=date.split('-').reverse().join('/'),created=Boolean(row.created_at);
+ return {value,date,created,label,text:(created?'Criada em ':'Início: ')+label};
+}
+export function compareCampaignDates(a,b,direction=1){
+ const x=campaignDateInfo(a)?.value,y=campaignDateInfo(b)?.value;
+ if(!x)return y?1:0;if(!y)return -1;
+ return x.localeCompare(y)*direction||String(a.name||'').localeCompare(String(b.name||''),'pt-BR');
+}
