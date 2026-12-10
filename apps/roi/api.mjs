@@ -11,6 +11,7 @@ import {createCampaignAnalysis} from './campaign-analysis.mjs';
 import {canCampaign,canAccount,canWhatsApp} from '../../lib/users.mjs';
 import {readerReport} from './reader.mjs';
 import {createPayments} from './payments.mjs';
+import {createCPAs} from './cpas.mjs';
 import {createBudgets} from './budgets.mjs';
 import {createCampaignChanges,changeTypes} from './campaign-changes.mjs';
 import {createGoogleAdsLinks} from './google-ads-links.mjs';
@@ -49,6 +50,7 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
  const accountActivity=createAccountActivity(db,{warehouse,catalog,google});
  const automations=()=>({...automationDefaults,...warehouse.meta('automation_settings')});
  const budgets=createBudgets(db,google,{accountFor:async account=>{if(typeof account!=='string'||!/^\d{10}$/.test(account))throw new AdsError('Conta inválida.',{status:400});const a=(await catalog()).accounts.find(a=>a.id===account);if(!a)throw new AdsError('Conta indisponível para este painel.',{status:403});return a;}});
+ const cpas=createCPAs(db,google,{accountFor:async account=>{if(typeof account!=='string'||!/^\d{10}$/.test(account))throw new AdsError('Conta inválida.',{status:400});const a=(await catalog()).accounts.find(a=>a.id===account);if(!a)throw new AdsError('Conta indisponível para este painel.',{status:403});return a;}});
  const links=()=>db.prepare('SELECT * FROM roi_links ORDER BY site,utm').all();
  const config=()=>{const r=db.prepare('SELECT data FROM roi_settings WHERE id=1').get();return r?JSON.parse(r.data):null;};
  function seedCatalog(){
@@ -177,6 +179,9 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
   }
   if(path==='/status')return authJSON({running:null,latest:null,active_jobs:0,automatic:{enabled:false},revision:warehouse.revision()});
   if(path==='/history')return authJSON({runs:[]});
+  if(path==='/campaign-cpas'){
+   const accounts=(url.searchParams.get('accounts')||'').split(',').filter(a=>canAccount(user,a));return authJSON({items:cpas.listing(accounts).filter(r=>canCampaign(user,r.account,r.campaign))});
+  }
   if(path==='/campaign-budgets'){
    const accounts=(url.searchParams.get('accounts')||'').split(',').filter(Boolean);if(!accounts.length)return authJSON({items:[],warnings:[]});if(accounts.some(a=>!canAccount(user,a)))return denied();
    const result=await budgets.listing(accounts,{refresh:false});return authJSON({items:result.items.filter(r=>canCampaign(user,r.account,r.campaign)).map(({account,campaign,campaign_type,currency,period,micros,updated,stale})=>({account,campaign,campaign_type,currency,period,micros,updated,stale})),warnings:[]});
@@ -209,6 +214,7 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
     if(!canWhatsApp(user))return authJSON({error:'Acesso ao relatório de WhatsApp não autorizado.'},403);
     return authJSON(whatsapp.report(Object.fromEntries(url.searchParams),user.role==='admin'?{}:{sites:user.whatsapp_sites,readonly:true}));
    }
+   if(['/cpa','/cpa-operation','/cpa-preview','/cpa-apply'].includes(path)&&user?.role!=='admin')return authJSON({error:'Acesso exclusivo do administrador.'},403);
    if(user?.role==='reader')return await readOnly(request,user);
    if(method==='GET'){
     if(path==='/imports'||path==='/imports/run'){if(user?.role!=='admin')return authJSON({error:'Acesso exclusivo do administrador.'},403);if(path==='/imports/run')return authJSON(manualImports.get(url.searchParams.get('id')));const data=warehouse.meta('catalog')||{accounts:[],networks:[]};return authJSON({accounts:data.accounts.map(({id,name,status})=>({id,name,status})),networks:data.networks.map(({id,name})=>({id,name})),history:manualImports.history()});}
@@ -244,10 +250,13 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
     if(path==='/google-ads-link'){const account=url.searchParams.get('account'),campaign=url.searchParams.get('campaign');if(!/^\d{10}$/.test(account||'')||!/^\d{1,20}$/.test(campaign||''))throw new AdsError('Conta ou campanha inválida.',{status:400});const data=await catalog(),selected=data.accounts.find(a=>a.id===account);if(!selected)throw new AdsError('Esta conta não está disponível para o painel.',{status:403});return new Response(null,{status:303,headers:{Location:await googleAdsLink(selected,campaign),'Cache-Control':'private, no-store','Vary':'Cookie'}});}
     if(path==='/campaign-changes'){const account=url.searchParams.get('account'),campaign=url.searchParams.get('campaign');campaignChanges.scope(account,campaign);if(!(await catalog()).accounts.some(a=>a.id===account))throw new AdsError('Conta indisponível para este painel.',{status:403});const recent=url.searchParams.get('recent');if(recent!==null&&recent!=='7')throw new AdsError('Período de alterações inválido.',{status:400});const end=today();return authJSON({items:recent?campaignChanges.recent(account,campaign,shiftDay(end,-6),end):campaignChanges.list(account,campaign),types:changeTypes,...(recent?{start:shiftDay(end,-6),end}: {})});}
     if(path==='/campaign-budgets')return authJSON(await budgets.listing((url.searchParams.get('accounts')||'').split(','),{refresh:false}));
+    if(path==='/campaign-cpas')return authJSON({items:cpas.listing((url.searchParams.get('accounts')||'').split(','))});
+    if(path==='/cpa')return authJSON(await cpas.read(url.searchParams.get('account'),url.searchParams.get('campaign')));
+    if(path==='/cpa-operation')return authJSON(await cpas.status(url.searchParams.get('id')));
     if(path==='/budget')return authJSON(await budgets.read(url.searchParams.get('account'),url.searchParams.get('campaign')));
     if(path==='/budget-operation')return authJSON(await budgets.status(url.searchParams.get('id')));
     if(path==='/catalog')return authJSON({...await catalog(),settings:config(),links:links(),database:true});
-    if(path==='/status'){const latest=db.prepare("SELECT id FROM roi_runs WHERE status='done' ORDER BY created DESC LIMIT 1").get();return authJSON({running:runningJob(),latest:latest?.id||null,active_jobs:(active?1:0)+budgets.activeJobs()+analysis.activeJobs()+health.activeJobs()+placements.activeJobs()+push.activeJobs()+whatsapp.activeJobs()+manualImports.activeJobs(),automatic:scheduler.status(),revision:warehouse.revision(),last_collection:warehouse.meta('last_collection')});}
+    if(path==='/status'){const latest=db.prepare("SELECT id FROM roi_runs WHERE status='done' ORDER BY created DESC LIMIT 1").get();return authJSON({running:runningJob(),latest:latest?.id||null,active_jobs:(active?1:0)+budgets.activeJobs()+cpas.activeJobs()+analysis.activeJobs()+health.activeJobs()+placements.activeJobs()+push.activeJobs()+whatsapp.activeJobs()+manualImports.activeJobs(),automatic:scheduler.status(),revision:warehouse.revision(),last_collection:warehouse.meta('last_collection')});}
     if(path==='/report'){const data=await catalog(),selected=defaults(data),scope=scopeFrom({start:url.searchParams.get('start'),end:url.searchParams.get('end'),accounts:url.searchParams.has('accounts')?url.searchParams.get('accounts').split(','):selected.accounts,networks:url.searchParams.has('networks')?url.searchParams.get('networks').split(','):selected.networks},data);return authJSON(databaseReport(scope));}
     if(path==='/run')return authJSON(getRun(url.searchParams.get('id')));
     if(path==='/history')return authJSON({runs:db.prepare("SELECT id,status,start,end,progress,error,created FROM roi_runs WHERE json_extract(config,'$.mode') IS NULL OR json_extract(config,'$.mode')='manual' ORDER BY created DESC LIMIT 20").all()});
@@ -313,6 +322,8 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
    if(path==='/placements/refresh'&&method==='POST')return authJSON(await placements.launch(body,{force:true}),202);
    if(path==='/campaign-analysis'&&method==='POST')return authJSON(await analysis.launch(body.account,body.campaign),202);
    if(path==='/campaign-analysis/settings'&&method==='POST')return authJSON(await analysis.enable(body.account,body.campaign,body.enabled));
+   if(path==='/cpa-preview'&&method==='POST')return authJSON(await cpas.preview(body));
+   if(path==='/cpa-apply'&&method==='POST')return authJSON(await cpas.apply(body));
    if(path==='/budget-preview'&&method==='POST')return authJSON(await budgets.preview(body));
    if(path==='/budget-apply'&&method==='POST')return authJSON(await budgets.apply(body));
    if(path==='/campaign-changes'){campaignChanges.scope(body.account,body.campaign);if(!(await catalog()).accounts.some(a=>a.id===body.account))throw new AdsError('Conta indisponível para este painel.',{status:403});return authJSON(method==='DELETE'?campaignChanges.remove(body):campaignChanges.save(body));}
@@ -350,5 +361,5 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
   const rows=await google.search(a.id,"SELECT campaign.id, campaign.name, campaign.advertising_channel_type, campaign.status FROM campaign WHERE campaign.status != 'REMOVED'",a.mcc);
   return rows.map(r=>({id:String(r.campaign.id),name:r.campaign.name,type:r.campaign.advertisingChannelType,status:r.campaign.status}));
  };
- api.activeJobs=()=>(active?1:0)+budgets.activeJobs()+analysis.activeJobs()+health.activeJobs()+placements.activeJobs()+push.activeJobs()+whatsapp.activeJobs()+manualImports.activeJobs();api.startAuto=()=>{scheduler.start();analysis.start();placements.start();};api.stopAuto=()=>{manualImports.stop();scheduler.stop();analysis.stop();health.stop();placements.stop();};api.automaticTick=()=>scheduler.tick();return api;
+ api.activeJobs=()=>(active?1:0)+budgets.activeJobs()+cpas.activeJobs()+analysis.activeJobs()+health.activeJobs()+placements.activeJobs()+push.activeJobs()+whatsapp.activeJobs()+manualImports.activeJobs();api.startAuto=()=>{scheduler.start();analysis.start();placements.start();};api.stopAuto=()=>{manualImports.stop();scheduler.stop();analysis.stop();health.stop();placements.stop();};api.automaticTick=()=>scheduler.tick();return api;
 }

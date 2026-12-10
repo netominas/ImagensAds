@@ -1,5 +1,5 @@
 import {cpaIndicator} from './campaign-bidding.js';
-export function campaignQuickROI({api,money,pct,onOpen,recentUI}){
+export function campaignQuickROI({api,money,pct,onOpen,recentUI,readOnly=false}){
  const card=document.createElement('div');
  card.id='campaign-quick-roi';
  card.className='recent-changes-card campaign-quick-roi';
@@ -41,7 +41,7 @@ export function campaignQuickROI({api,money,pct,onOpen,recentUI}){
   const request=++version,{quickRoiAccount:account,quickRoiCampaign:campaign,quickRoiName,quickRoiSite:site}=button.dataset;
   button.setAttribute('aria-expanded','true');
   name.textContent=quickRoiName;
-  try{const badge=cpaIndicator(JSON.parse(button.dataset.quickRoiBidding||'null'),{valueOnly:true});if(badge)name.insertAdjacentHTML('beforeend',badge);}catch{/* Missing or invalid bidding metadata leaves the badge hidden. */}
+  try{const badge=cpaIndicator(JSON.parse(button.dataset.quickRoiBidding||'null'),{valueOnly:true,account,campaign,readOnly});if(badge)name.insertAdjacentHTML('beforeend',badge);}catch{/* Missing or invalid bidding metadata leaves the badge hidden. */}
   message.textContent='Carregando ROI…';
   table.hidden=true;body.replaceChildren();
   card.showPopover();position();

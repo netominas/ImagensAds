@@ -15,6 +15,8 @@ export function createCampaignChanges(db){
  CREATE INDEX IF NOT EXISTS roi_campaign_changes_scope ON roi_campaign_changes(account,campaign,date);`);
  const columns=new Set(db.prepare('PRAGMA table_info(roi_campaign_changes)').all().map(c=>c.name));if(!columns.has('source'))db.exec("ALTER TABLE roi_campaign_changes ADD COLUMN source TEXT NOT NULL DEFAULT 'manual'");if(!columns.has('budget_operation'))db.exec('ALTER TABLE roi_campaign_changes ADD COLUMN budget_operation TEXT');
  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS roi_campaign_changes_operation ON roi_campaign_changes(budget_operation,account,campaign) WHERE budget_operation IS NOT NULL');
+ if(!columns.has('cpa_operation'))db.exec('ALTER TABLE roi_campaign_changes ADD COLUMN cpa_operation TEXT');
+ db.exec('CREATE UNIQUE INDEX IF NOT EXISTS roi_campaign_changes_cpa_operation ON roi_campaign_changes(cpa_operation,account,campaign) WHERE cpa_operation IS NOT NULL');
  const invalid=message=>{throw new AdsError(message,{status:400});};
  function scope(account,campaign){if(typeof account!=='string'||typeof campaign!=='string'||!/^\d{10}$/.test(account)||!/^\d{1,20}$/.test(campaign))invalid('Conta ou campanha inválida.');return {account,campaign};}
  function list(account,campaign){scope(account,campaign);return db.prepare('SELECT id,account,campaign,date,type,description,created,updated,source,budget_operation FROM roi_campaign_changes WHERE account=? AND campaign=? AND deleted_at IS NULL ORDER BY date DESC,created DESC,id').all(account,campaign);}
