@@ -1,3 +1,4 @@
+import {campaignUpdatesPanel} from './campaign-updates.js';
 import {adgroupRevenuePanel} from './adgroup-revenue.js';
 import {healthPanel} from './health.js';
 import {sourceSelector} from './source-selector.js';
@@ -42,6 +43,7 @@ stickyReportHeader($('report-panel'));
 const paymentsUI=paymentPanel({api});
 const healthUI=healthPanel({api});
 const analysisPanel=campaignAnalysisPanel({api,readOnly});
+const updatesUI=campaignUpdatesPanel({api});
 const placementsUI=placementsPanel({api,readOnly});
 const adgroupsUI=adgroupRevenuePanel({api,readOnly});
 const sourceChoices=Object.fromEntries(['accounts','networks'].map(id=>[id,sourceSelector({select:$(id),list:$(id+'-choices'),search:$(id+'-search'),count:$(id+'-count'),activityFilter:id==='accounts'?$('accounts-activity-filter'):null,onVerify:id==='accounts'?verifyAccountActivity:null})]));
@@ -149,6 +151,7 @@ function renderCampaignDetail(){
   $('site-detail-back').href=siteReportPath();
   document.title=site+' · Desempenho diário · ROI AK Workspace';
  }
+ updatesUI.show(detail?{account:state.account,campaign:state.campaign,site:$('site').value,day:state.run?.end||$('end').value,revision:state.run?.result?.revision}:null);
  const placementRows=detail?selectedCampaignRows():[];adgroupsUI.show(detail&&placementRows.some(r=>['DISPLAY','DEMAND_GEN'].includes(r.campaign_type))&&state.run?{account:state.account,campaign:state.campaign,start:state.run.start,end:state.run.end}:null);placementsUI.show(detail&&placementRows.some(r=>['DISPLAY','DEMAND_GEN'].includes(r.campaign_type))&&state.run?{account:state.account,campaign:state.campaign,start:state.run.start,end:state.run.end}:null);
  if(!detail)return;
  const rows=selectedCampaignRows(),name=rows[0]?.name||'Campanha '+state.campaign;

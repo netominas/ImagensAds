@@ -1,0 +1,61 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {createCampaignUpdates,updateDifference} from '../apps/roi/campaign-updates.mjs';
+import {createROIWarehouse,shiftDay} from '../apps/roi/warehouse.mjs';
+import {deductionDefaults} from '../apps/roi/deductions.mjs';
+import {today} from '../apps/roi/fx.mjs';
+const account='1234567890',other='9876543210',campaign='42',network='9',day=today(),site='example.com',scope={start:day,end:day,accounts:[account],networks:[network]};
+const cost=(value=100,host=site,id=account)=>({date:day,account:id,campaign,name:'Campanha',site:host,utm:campaign,currency:'BRL',timezone:'America/Sao_Paulo',cost:value});
+const revenue=(value=150,host=site)=>({date:day,network,site:host,utm:campaign,currency:'BRL',timezone:'America/Sao_Paulo',revenue:value,impressions:1000});
+function fixture(){const db=new DatabaseSync(':memory:');let clock=day+'T09:00:00.000Z',config=deductionDefaults();const warehouse=createROIWarehouse(db,{now:()=>clock}),options={warehouse,deductions:()=>config,now:()=>clock},service=createCampaignUpdates(db,options);return {db,warehouse,options,service,set clock(v){clock=v;},set config(v){config=v;},save:(c=100,r=150)=>{warehouse.saveSource('ads',account,day,day,[cost(c)]);warehouse.saveSource('gam',network,day,day,[revenue(r)]);},capture:(cycle='first',extra={})=>service.capture({cycle,day,scope,started_at:day+'T00:00:00.000Z',finished_at:clock,mode:'automatic',...extra}),read:(extra={})=>service.read({account,campaign,site,day,...extra})};}
+test('snapshots freeze accumulated values and compute interval ROI from differences, never percentage subtraction',()=>{
+ const f=fixture();try{f.save();assert.equal(f.capture().saved,2);let data=f.read();assert.equal(data.items[0].cost,100);assert.equal(data.items[0].revenue,150);assert.equal(data.items[0].roi,.5);assert.equal(data.items[0].delta.status,'first');assert.equal(data.items[0].delta.cost,null);
+ f.clock=day+'T10:00:00.000Z';f.save(140,190);f.capture('second');data=f.read();assert.equal(data.items.length,2);assert.equal(data.items[1].roi,50/140);assert.deepEqual(data.items[1].delta,{cost:40,revenue:40,profit:0,roi:0,status:'ok',since:day+'T09:00:00.000Z'});assert.equal(data.items[0].cost,100,'Replacing daily facts must not rewrite saved observations');assert.equal(f.read({site:''}).items[1].cost,140);assert.equal(data.timezone,'America/Sao_Paulo');assert.equal(data.items[1].ads_at,day+'T10:00:00.000Z');assert.equal(data.items[1].gam_at,day+'T10:00:00.000Z');
+ }finally{f.db.close();}
+});
+test('no snapshots with stale, failed, missing or disabled sources; no invented historical observations',()=>{
+ const f=fixture();try{f.save();assert.equal(f.capture('missing-gam',{scope:{...scope,networks:[]}}).saved,0);assert.equal(f.capture('missing-ads',{scope:{...scope,accounts:[]}}).saved,0);assert.equal(f.capture('old',{day:shiftDay(day,-1)}).saved,0);assert.equal(f.capture('stale',{started_at:day+'T09:30:00.000Z'}).saved,0);f.warehouse.failSource('gam',network,day,day,'fail');assert.equal(f.capture().saved,0);assert.equal(f.read().items.length,0);f.save();f.warehouse.failSource('ads',account,day,day,'fail');assert.equal(f.capture().saved,0);assert.equal(f.read().items.length,0);
+ }finally{f.db.close();}
+});
+test('scope, campaign, sites and whole-campaign values remain isolated; duplicate cycles are idempotent',()=>{
+ const f=fixture();try{f.warehouse.saveSource('ads',account,day,day,[cost(),cost(50,'second.com')]);f.warehouse.saveSource('gam',network,day,day,[revenue(),revenue(100,'second.com')]);assert.equal(f.capture().saved,3);assert.equal(f.capture().saved,0);assert.equal(f.read({site:''}).items[0].cost,150);assert.equal(f.read({site:''}).items[0].revenue,250);assert.equal(f.read({site:'second.com'}).items[0].cost,50);assert.equal(f.read({account:other}).items.length,0);assert.equal(f.read({campaign:'43'}).items.length,0);assert.equal(f.read({day:shiftDay(day,-1)}).items.length,0);
+ const reopened=createCampaignUpdates(f.db,f.options);assert.equal(reopened.read({account,campaign,site,day}).items[0].revenue,150);for(const bad of [{account:'bad'},{campaign:'42 OR 1=1'},{site:'*'},{day:shiftDay(day,1)},{day:'2026-02-30'}])assert.throws(()=>f.read(bad));
+ }finally{f.db.close();}
+});
+test('discount changes preserve historical amounts and reset interval comparisons; reads redact unrelated network settings',()=>{
+ const f=fixture();try{f.config={...deductionDefaults(),enabled:true,tax_enabled:true,tax_base:'revenue',tax_percent:10,networks:{[network]:20,'999':30}};f.save();f.capture();let item=f.read().items[0];assert.equal(item.revenue,108);assert.equal(item.profit,8);assert.equal(item.deductions.networks,undefined);
+ f.config={...deductionDefaults(),enabled:false};f.clock=day+'T10:00:00.000Z';f.save();f.capture('new-config');const data=f.read();assert.equal(data.items[0].revenue,108);assert.equal(data.items[1].revenue,150);assert.equal(data.items[1].delta.status,'basis_changed');assert.equal(data.items[1].delta.revenue,null);
+ }finally{f.db.close();}
+});
+test('negative corrections stay signed, carry a revision flag and do not produce misleading interval ROI',()=>{
+ const a={basis:'same',comparable:true,cost:100,revenue:150,captured_at:'2026-12-11T09:00:00Z'},b={...a,cost:90,revenue:145};
+ assert.deepEqual(updateDifference(b,a),{cost:-10,revenue:-5,profit:5,roi:null,status:'revision',since:a.captured_at});assert.equal(updateDifference({...b,cost:100,revenue:170},a).roi,null);assert.equal(updateDifference({...b,cost:120,revenue:155},a).roi,-.75);assert.equal(updateDifference({...b,comparable:false},a).status,'incomplete');assert.equal(updateDifference({...b,basis:'changed'},a).status,'basis_changed');
+});
+test('only fresh accounts with explicit ownership survive unrelated Ads failures; shared UTMs require all candidates fresh',()=>{
+ const f=fixture();try{f.save();f.warehouse.saveSource('ads',other,day,day,[{...cost(1,site,other),campaign:'43'}]);f.warehouse.failSource('ads',other,day,day,'fail');assert.equal(f.capture('explicit',{scope:{...scope,accounts:[account,other]}}).saved,2);
+ f.clock=day+'T10:00:00.000Z';f.warehouse.saveSource('ads',account,day,day,[{...cost(),utm:'shared'}]);f.warehouse.saveSource('gam',network,day,day,[{...revenue(),utm:'shared'}]);assert.equal(f.capture('shared',{scope:{...scope,accounts:[account,other]}}).saved,0);
+ }finally{f.db.close();}
+});
+test('incomplete attribution is stored as pending and never produces profit or differences',()=>{
+ const f=fixture();try{f.warehouse.saveSource('ads',account,day,day,[cost()]);f.warehouse.saveSource('gam',network,day,day,[]);f.capture();assert.equal(f.read().items[0].cost,100);assert.equal(f.read().items[0].revenue,null);assert.equal(f.read().items[0].profit,null);f.clock=day+'T10:00:00.000Z';f.save();f.capture('complete');assert.equal(f.read().items[1].delta.cost,null);assert.ok(['incomplete','basis_changed'].includes(f.read().items[1].delta.status));}finally{f.db.close();}
+});
+import {createROIAPI} from '../apps/roi/api.mjs';
+test('scheduled collections persist observations with no extra provider calls; reads and reloads are local and permission-scoped',async()=>{
+ const db=new DatabaseSync(':memory:'),calls={cost:0,gam:0,keys:0,events:0,rates:0};let c=100,r=150;
+ const google={configured:()=>true,search:async(id,q)=>{calls.events++;assert.match(q,/FROM change_event/);return [];}};
+ const admanager={keys:async()=>{calls.keys++;return [{id:'1',name:'utm_campaign',reportableType:'CUSTOM_CRITERIA'}];},report:async()=>{calls.gam++;return {mode:'CUSTOM_CRITERIA',rows:[{'Dimension.DATE':day,'Dimension.DOMAIN':site,'Dimension.CUSTOM_CRITERIA':'utm_campaign='+campaign,'Column.AD_EXCHANGE_LINE_ITEM_LEVEL_REVENUE':String(r*1e6),'Column.AD_EXCHANGE_LINE_ITEM_LEVEL_IMPRESSIONS':'1000'}]};}};
+ const api=createROIAPI({db},{google,admanager,autoSync:true,loadCosts:async()=>{calls.cost++;return [cost(c)];},rates:async()=>{calls.rates++;return {};}}),warehouse=createROIWarehouse(db);
+ warehouse.putMeta('catalog',{accounts:[{id:account,name:'Conta',status:'ENABLED',currency:'BRL'}],networks:[{id:network,name:'GAM',currency:'BRL',timezone:'America/Sao_Paulo'}]});warehouse.putMeta('automation_settings',{ads:true,gam:true,history:false,analysis:false,placements:false,placements_hourly:false});
+ const origin='https://roi.test',request=(path,user={role:'admin'},body)=>api(new Request(origin+'/apps/roi/api'+path,{method:body?'POST':'GET',headers:{Origin:origin,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})}),user);
+ try{
+  await api.automaticTick();assert.deepEqual(calls,{cost:1,gam:1,keys:1,events:1,rates:1});
+  let data=await(await request('/campaign-updates?account='+account+'&campaign='+campaign+'&site='+site+'&day='+day)).json();assert.equal(data.items.length,1);assert.equal(data.items[0].profit,50);
+  c=140;r=190;warehouse.putMeta('auto_sync',{last_attempt:'2020-01-01T00:00:00Z',last_regular_at:'2020-01-01T00:00:00Z'});await api.automaticTick();assert.deepEqual(calls,{cost:2,gam:2,keys:2,events:1,rates:2});
+  const reader={role:'reader',grants:[{account,campaigns:[campaign]}]};data=await(await request('/campaign-updates?account='+account+'&campaign='+campaign+'&site='+site+'&day='+day,reader)).json();assert.equal(data.items.length,2);assert.equal(data.items[1].delta.cost,40);assert.equal(data.items[1].delta.roi,0);
+  const before={...calls};await request('/campaign-updates?account='+account+'&campaign='+campaign);assert.deepEqual(calls,before,'Reading the block must not query providers');
+  assert.equal((await request('/campaign-updates?account='+account+'&campaign=99',reader)).status,403);assert.equal((await request('/campaign-updates?account='+other+'&campaign='+campaign,reader)).status,403);assert.equal((await request('/campaign-updates',reader,{account,campaign})).status,403);
+  warehouse.putMeta('automation_settings',{ads:false,gam:false});await api.automaticTick();assert.deepEqual(calls,before,'No collection when all automatic sources are disabled');
+  warehouse.putMeta('automation_settings',{ads:true,gam:false,history:false});warehouse.putMeta('auto_sync',{last_attempt:'2020-01-01T00:00:00Z',last_regular_at:'2020-01-01T00:00:00Z'});await api.automaticTick();data=await(await request('/campaign-updates?account='+account+'&campaign='+campaign+'&site='+site+'&day='+day)).json();assert.equal(data.items.length,2,'Single-source collection cannot create a paired observation');
+ }finally{api.stopAuto();db.close();}
+});
