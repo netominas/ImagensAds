@@ -59,3 +59,6 @@ test('scheduled collections persist observations with no extra provider calls; r
   warehouse.putMeta('automation_settings',{ads:true,gam:false,history:false});warehouse.putMeta('auto_sync',{last_attempt:'2020-01-01T00:00:00Z',last_regular_at:'2020-01-01T00:00:00Z'});await api.automaticTick();data=await(await request('/campaign-updates?account='+account+'&campaign='+campaign+'&site='+site+'&day='+day)).json();assert.equal(data.items.length,2,'Single-source collection cannot create a paired observation');
  }finally{api.stopAuto();db.close();}
 });
+test('switching GAM report mode starts a new snapshot baseline instead of presenting recovered revenue as hourly growth',()=>{
+ const f=fixture();try{f.warehouse.saveSource('ads',account,day,day,[cost()]);f.warehouse.saveSource('gam',network,day,day,[{...revenue(10),report_mode:'CUSTOM_DIMENSION'}]);f.capture();f.clock=day+'T10:00:00.000Z';f.warehouse.saveSource('ads',account,day,day,[cost()]);f.warehouse.saveSource('gam',network,day,day,[{...revenue(150),report_mode:'CUSTOM_CRITERIA'}]);f.capture('repaired');const rows=f.read().items;assert.equal(rows[0].revenue,10);assert.equal(rows[1].revenue,150);assert.equal(rows[1].delta.status,'basis_changed');assert.equal(rows[1].delta.revenue,null);}finally{f.db.close();}
+});
