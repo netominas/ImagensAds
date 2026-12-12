@@ -62,3 +62,16 @@ test('scheduled collections persist observations with no extra provider calls; r
 test('switching GAM report mode starts a new snapshot baseline instead of presenting recovered revenue as hourly growth',()=>{
  const f=fixture();try{f.warehouse.saveSource('ads',account,day,day,[cost()]);f.warehouse.saveSource('gam',network,day,day,[{...revenue(10),report_mode:'CUSTOM_DIMENSION'}]);f.capture();f.clock=day+'T10:00:00.000Z';f.warehouse.saveSource('ads',account,day,day,[cost()]);f.warehouse.saveSource('gam',network,day,day,[{...revenue(150),report_mode:'CUSTOM_CRITERIA'}]);f.capture('repaired');const rows=f.read().items;assert.equal(rows[0].revenue,10);assert.equal(rows[1].revenue,150);assert.equal(rows[1].delta.status,'basis_changed');assert.equal(rows[1].delta.revenue,null);}finally{f.db.close();}
 });
+test('update metrics use native conversion/impression weighting and retain gross eCPM after deductions',()=>{
+ const f=fixture();try{
+ f.config={...deductionDefaults(),enabled:true,tax_base:'revenue',tax_percent:10,networks:{[network]:20}};
+ const metrics=(conversions,cost_per_conversion)=>({conversions,cost_per_conversion,interactions:100,conversion_rate:.1,clicks:20,average_cpc:1});
+ f.warehouse.saveSource('ads',account,day,day,[{...cost(100),ads_metrics:metrics(2,10)},{...cost(200,'second.com'),ads_metrics:metrics(8,30)}]);
+ f.warehouse.saveSource('gam',network,day,day,[{...revenue(150),impressions:100,ecpm:100},{...revenue(250,'second.com'),impressions:900,ecpm:300}]);
+ f.capture();let item=f.read({site:''}).items[0];assert.equal(item.cost_per_conversion,26);assert.equal(item.ecpm,280);assert.equal(f.read().items[0].cost_per_conversion,10);assert.equal(f.read().items[0].ecpm,100);assert.equal(item.revenue,288);
+ f.clock=day+'T10:00:00.000Z';f.save(500,1000);f.capture('later');item=f.read({site:''}).items[0];assert.equal(item.cost_per_conversion,26);assert.equal(item.ecpm,280,'Future imports cannot rewrite observed metrics');
+ }finally{f.db.close();}
+});
+test('old observations and absent conversion/GAM metric data remain unavailable, without backfilling from current facts',()=>{
+ const f=fixture();try{f.save();f.capture();let item=f.read().items[0];assert.equal(item.cost_per_conversion,null);assert.equal(item.ecpm,null);f.db.prepare("UPDATE roi_campaign_updates SET data=json_remove(data,'$.cost_per_conversion','$.ecpm')").run();item=f.read().items[0];assert.equal(item.cost_per_conversion,null);assert.equal(item.ecpm,null);}finally{f.db.close();}
+});
