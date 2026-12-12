@@ -326,3 +326,10 @@ A coleta principal de `utm_campaign` usa `CUSTOM_CRITERIA` (Chaves-valor), inclu
 Os fatos de receita principal guardam `report_mode`. A evolução por atualização considera essa origem em sua referência, evitando tratar receita histórica recuperada numa reimportação como desempenho de uma hora. Para corrigir o dia da alteração da chave, reimporte apenas ROI da rede afetada nesse dia. Datas em que o painel já havia coletado corretamente não precisam ser reimportadas.
 
 A evolução por atualização também salva Custo/Conversão (Google Ads) e eCPM bruto (GAM) acumulados, em BRL. A agregação da campanha inteira usa os mesmos cálculos ponderados do relatório principal: conversões para Custo/Conversão, impressões para eCPM. A captura reutiliza os fatos já importados; não acrescenta consultas às APIs. Observações anteriores sem essas métricas retornam valores nulos e exibem travessão; não são preenchidas retroativamente com o dado atual do dia.
+
+
+### Revisão histórica de placements e grupos
+
+Com `placements_hourly` e `history` habilitados, após a revisão principal diária os placements e grupos revisam os mesmos últimos sete dias uma vez por campanha/dia, incluindo campanhas com gasto somente no histórico. A receita por utm_content é compartilhada por rede no lote. Tentativas persistem no SQLite e não se repetem no mesmo dia após reinício; falhas preservam os dados e avisos existentes. Os demais ciclos continuam coletando somente hoje. Períodos anteriores a essa janela continuam usando o histórico armazenado e podem ser corrigidos em Importações manuais.
+
+O bloco de placements mostra o custo total do relatório principal, o custo incluído no ROI parcial e o custo fora do cálculo, sem ratear custos ou assumir receita zero para canais sem correspondência.

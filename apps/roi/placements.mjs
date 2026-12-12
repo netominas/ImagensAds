@@ -11,7 +11,7 @@ const saoPauloHour = new Intl.DateTimeFormat('sv-SE',{
  timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',hourCycle:'h23'
 });
 
-export function createPlacements(db,{google,admanager,catalog,settings,warehouse,baseline,loadRates,autoSync=false,hourlySync=false,hourlyCycle,isBusy=()=>false,clock=()=>Date.now()}={}){
+export function createPlacements(db,{google,admanager,catalog,settings,warehouse,baseline,loadRates,autoSync=false,hourlySync=false,hourlyCycle,historicalRange=()=>null,isBusy=()=>false,clock=()=>Date.now()}={}){
  const isAutoEnabled=()=>typeof autoSync==="function"?autoSync():autoSync;
  const hourlyEnabled=()=>typeof hourlySync==='function'?hourlySync():hourlySync;
  const cycleSlot=()=>hourlyCycle?hourlyCycle():new Date(Math.floor(clock()/3600000)*3600000).toISOString();
@@ -131,10 +131,18 @@ export function createPlacements(db,{google,admanager,catalog,settings,warehouse
    const daily=isAutoEnabled()&&hour==='05'?db.prepare('SELECT account,campaign FROM roi_placement_subscriptions WHERE last_attempt IS NULL OR last_attempt<? ORDER BY last_attempt,touched').all(cutoff).find(c=>!selected.accounts||selected.accounts.includes(c.account)):null;
    if(daily){db.prepare('UPDATE roi_placement_subscriptions SET last_attempt=? WHERE account=? AND campaign=?').run(stamp(),daily.account,daily.campaign);progressed=true;await launch({...daily,start:shiftDay(day,-6),end:day});if(pending)await pending;return;}
    const slot=hourlyEnabled()?cycleSlot():null;if(!slot||!selected.accounts?.length)return;
-   const candidates=db.prepare("SELECT DISTINCT source account,json_extract(data,'$.campaign') campaign FROM roi_daily_facts WHERE kind='ads' AND day=? AND json_extract(data,'$.campaign_type') IN ('DISPLAY','DEMAND_GEN') AND json_extract(data,'$.cost')>0").all(day).filter(c=>selected.accounts.includes(c.account)&&/^\d{1,20}$/.test(c.campaign||'')&&!attempted('campaign',source(c.account,c.campaign),slot));
+   // Follow the principal report's daily history review, including campaigns that
+   // spent earlier in the window but have no spend today. Persist attempts so a
+   // restart or the next hourly cycle cannot repeat the historical batch.
+   const history=historicalRange(),review=history&&history.end===day?history:null;
+   const historySlot=review?'history:'+review.end:null;
+   const candidates=db.prepare("SELECT source account,json_extract(data,'$.campaign') campaign,MAX(day) latest FROM roi_daily_facts WHERE kind='ads' AND day BETWEEN ? AND ? AND json_extract(data,'$.campaign_type') IN ('DISPLAY','DEMAND_GEN') AND json_extract(data,'$.cost')>0 GROUP BY source,json_extract(data,'$.campaign')").all(review?.start||day,day).filter(c=>selected.accounts.includes(c.account)&&/^\d{1,20}$/.test(c.campaign||'')&&(historySlot&&!attempted('history',source(c.account,c.campaign),historySlot)||c.latest===day&&!attempted('campaign',source(c.account,c.campaign),slot)));
    candidates.sort((a,b)=>{const previous=c=>db.prepare("SELECT slot FROM roi_placement_auto_cycles WHERE kind='campaign' AND source=?").get(source(c.account,c.campaign))?.slot||'';return previous(a).localeCompare(previous(b))||a.account.localeCompare(b.account)||a.campaign.localeCompare(b.campaign);});
-   const campaign=candidates[0];if(!campaign)return;mark('campaign',source(campaign.account,campaign.campaign),slot);progressed=true;
-   await launch({...campaign,start:day,end:day},{autoHourlySlot:slot});if(pending)await pending;
+   const candidate=candidates[0];if(!candidate)return;const campaign={account:candidate.account,campaign:candidate.campaign};
+   const id=source(campaign.account,campaign.campaign),deep=historySlot&&!attempted('history',id,historySlot);
+   // Historical-only campaigns need no additional current-day-only collection.
+   mark('campaign',id,slot);if(deep)mark('history',id,historySlot);progressed=true;
+   await launch({...campaign,...(deep?review:{start:day,end:day})},{force:Boolean(deep),autoHourlySlot:deep?historySlot:slot});if(pending)await pending;
   }finally{ticking=false;if(progressed&&hourlyEnabled()&&!stopped){clearTimeout(drain);drain=setTimeout(()=>void tick().catch(()=>{}),1000);drain.unref?.();}}
  }
 

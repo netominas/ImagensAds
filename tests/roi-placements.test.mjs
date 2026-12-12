@@ -193,3 +193,35 @@ test('automation settings expose hourly placements disabled by default, persist 
  await api(request({...input,placements_hourly:false}),admin);assert.equal((await(await api(request(),admin)).json()).placements_hourly,false);
  }finally{api.stopAuto();f.service.stop();f.db.close();}
 });
+
+
+test('daily principal review refreshes placement history once, includes past-only spend and shares GAM across campaigns',async()=>{
+ let slot='first',time=Date.parse(day+'T15:00:00Z'),enabled=true;
+ const start=new Date(Date.parse(day+'T12:00:00Z')-6*86400000).toISOString().slice(0,10),yesterday=new Date(Date.parse(day+'T12:00:00Z')-86400000).toISOString().slice(0,10),other='12345678901';
+ const options={hourlySync:()=>enabled,hourlyCycle:()=>slot,historicalRange:()=>({start,end:day}),clock:()=>time,settings:()=>({accounts:[account],networks:['9']})};
+ const f=fixture('DISPLAY',options);let restarted;
+ try{
+  // A fresh cache must still be revised along with the principal history batch.
+  await f.service.launch({...scope,start},{force:true});await done(f);const initial=f.calls.length;
+  f.warehouse.saveSource('ads',account,yesterday,day,[{account,campaign,date:day,campaign_type:'DISPLAY',cost:10},{account,campaign:other,date:yesterday,campaign_type:'DISPLAY',cost:5}]);
+  enabled=false;await f.service.tick();assert.equal(f.calls.length,initial);enabled=true;
+  await f.service.tick();await f.service.tick();const queries=f.calls.slice(initial);
+  assert.equal(queries.filter(q=>q.includes('FROM group_placement_view')).length,2);
+  assert.ok(queries.filter(q=>q.includes('FROM group_placement_view')).every(q=>q.includes(start)&&q.includes(day)));
+  assert.equal(queries.filter(q=>q==='gam').length,1);
+  const count=f.calls.length;await f.service.tick();assert.equal(f.calls.length,count);
+  f.service.stop();restarted=createPlacements(f.db,{google:f.google,admanager:f.admanager,catalog:async()=>({accounts:[{id:account}],networks:[network]}),warehouse:f.warehouse,loadRates:async()=>({}),...options});
+  await restarted.tick();assert.equal(f.calls.length,count);
+  time+=3600000;slot='second';await restarted.tick();await restarted.tick();
+  const hourly=f.calls.slice(count).filter(q=>q.includes('FROM group_placement_view'));
+  assert.equal(hourly.length,1);assert.ok(hourly[0].includes("BETWEEN '"+day+"' AND '"+day+"'"));
+ }finally{restarted?.stop();f.service.stop();f.db.close();}
+});
+
+test('placement coverage exposes all excluded costs against principal total without inventing ROI for unmatched rows',()=>{
+ const r=placementReport({...scope,ads:[ads(),ads({placement:'missing.com',cost:3})],revenues:[gam()],totals:[ads({cost:15})],baseline:{cost:20,revenue:25},complete:true});
+ assert.equal(r.totals.profit,10);assert.equal(r.coverage.campaign_cost,20);assert.equal(r.coverage.placement_campaign_cost,15);assert.equal(r.coverage.roi_cost,10);
+ assert.equal(r.coverage.outside_roi_cost,10);assert.equal(r.coverage.unmatched_detail_cost,3);assert.equal(r.coverage.cost_difference,7);
+ assert.equal(r.rows.find(r=>r.placement==='missing.com').profit,null);
+ const missing=placementReport({...scope,baseline:{cost:20},complete:false});assert.equal(missing.coverage.outside_roi_cost,20);assert.equal(missing.totals.roi,null);
+});
