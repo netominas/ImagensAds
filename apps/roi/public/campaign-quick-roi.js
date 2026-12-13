@@ -6,9 +6,15 @@ export function campaignQuickROI({api,money,pct,onOpen,recentUI,readOnly=false})
  card.setAttribute('popover','manual');
  card.setAttribute('role','dialog');
  card.setAttribute('aria-labelledby','campaign-quick-roi-title');
- card.innerHTML='<div class="recent-changes-heading"><h2 id="campaign-quick-roi-title">ROI dos últimos 7 dias</h2><button type="button" aria-label="Fechar prévia de ROI">×</button></div><p class="recent-changes-name"></p><p class="quick-roi-message" role="status"></p><div class="quick-roi-table" hidden><table aria-label="ROI diário da campanha"><thead><tr><th scope="col" aria-sort="ascending">Data ↑</th><th scope="col">Custo</th><th scope="col">Receita</th><th scope="col">Lucro</th><th scope="col">ROI %</th><th scope="col" title="eCPM GAM bruto em reais">eCPM</th><th scope="col" title="Taxa de correspondência programática GAM">PMR</th><th scope="col" title="Taxa de conversão Google Ads">Conversão</th><th scope="col" title="Custo por conversão Google Ads">Custo/Conv</th></tr></thead><tbody></tbody></table></div>';
+ card.innerHTML='<div class="recent-changes-heading"><h2 id="campaign-quick-roi-title">ROI dos últimos 7 dias</h2><button type="button" aria-label="Fechar prévia de ROI">×</button></div><p class="recent-changes-name"></p><div class="quick-roi-campaign-id"><span>ID: <span class="quick-roi-id-value"></span></span><button type="button" class="quick-roi-copy-id" aria-label="Copiar ID da campanha" title="Copiar ID da campanha">⧉</button><span class="quick-roi-copy-status" role="status" aria-live="polite"></span></div><p class="quick-roi-message" role="status"></p><div class="quick-roi-table" hidden><table aria-label="ROI diário da campanha"><thead><tr><th scope="col" aria-sort="ascending">Data ↑</th><th scope="col">Custo</th><th scope="col">Receita</th><th scope="col">Lucro</th><th scope="col">ROI %</th><th scope="col" title="eCPM GAM bruto em reais">eCPM</th><th scope="col" title="Taxa de correspondência programática GAM">PMR</th><th scope="col" title="Taxa de conversão Google Ads">Conversão</th><th scope="col" title="Custo por conversão Google Ads">Custo/Conv</th></tr></thead><tbody></tbody></table></div>';
  document.body.append(card);
  const name=card.querySelector('.recent-changes-name'),message=card.querySelector('.quick-roi-message'),table=card.querySelector('.quick-roi-table'),body=card.querySelector('tbody');
+ const campaignId=card.querySelector('.quick-roi-id-value'),copyButton=card.querySelector('.quick-roi-copy-id'),copyStatus=card.querySelector('.quick-roi-copy-status');
+ copyButton.onclick=async()=>{
+  const id=campaignId.textContent,request=version;if(!id)return;
+  try{await navigator.clipboard.writeText(id);if(request===version)copyStatus.textContent='ID copiado';}
+  catch{if(request!==version)return;const range=document.createRange();range.selectNodeContents(campaignId);const selection=window.getSelection();selection.removeAllRanges();selection.addRange(range);copyStatus.textContent='Selecione e copie o ID manualmente.';}
+ };
  let trigger=null,pinned=false,closeTimer,restoreFocus=false,version=0;
  function close(focus=false){
   clearTimeout(closeTimer);
@@ -40,7 +46,7 @@ export function campaignQuickROI({api,money,pct,onOpen,recentUI,readOnly=false})
   trigger=button;pinned=pin;
   const request=++version,{quickRoiAccount:account,quickRoiCampaign:campaign,quickRoiName,quickRoiSite:site}=button.dataset;
   button.setAttribute('aria-expanded','true');
-  name.textContent=quickRoiName;
+  name.textContent=quickRoiName;campaignId.textContent=campaign;copyStatus.textContent='';
   try{const badge=cpaIndicator(JSON.parse(button.dataset.quickRoiBidding||'null'),{valueOnly:true,account,campaign,readOnly});if(badge)name.insertAdjacentHTML('beforeend',badge);}catch{/* Missing or invalid bidding metadata leaves the badge hidden. */}
   message.textContent='Carregando ROI…';
   table.hidden=true;body.replaceChildren();
