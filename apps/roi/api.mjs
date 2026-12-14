@@ -15,7 +15,7 @@ import {createCampaignUpdates} from './campaign-updates.mjs';
 import {createCampaignDates} from './campaign-dates.mjs';
 import {createCPAs} from './cpas.mjs';
 import {createBudgets} from './budgets.mjs';
-import {createCampaignChanges,changeTypes} from './campaign-changes.mjs';
+import {createCampaignChanges,createCampaignPricing,changeTypes} from './campaign-changes.mjs';
 import {createGoogleAdsLinks} from './google-ads-links.mjs';
 import {createROIWarehouse,shiftDay} from './warehouse.mjs';
 import {createROIScheduler} from './scheduler.mjs';
@@ -48,7 +48,7 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
  db.prepare("UPDATE roi_runs SET status='error',error='Sincronização interrompida pelo reinício. Os dados e relatórios anteriores foram preservados.' WHERE status='running'").run();
  const campaignDates=createCampaignDates(db,google);
  const deductions=createDeductionSettings(db);
- const warehouse=createROIWarehouse(db),googleAdsLink=createGoogleAdsLinks(db,google),campaignChanges=createCampaignChanges(db);
+ const warehouse=createROIWarehouse(db),googleAdsLink=createGoogleAdsLinks(db,google),campaignChanges=createCampaignChanges(db),campaignPricing=createCampaignPricing(db,campaignChanges);
  const campaignUpdates=createCampaignUpdates(db,{warehouse,deductions:()=>deductions.read()});
  const automationDefaults={ads:autoSync,gam:autoSync,history:true,placements:false,placements_hourly:false,analysis:true,script:true};
  const accountActivity=createAccountActivity(db,{warehouse,catalog,google});
@@ -200,6 +200,7 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
   if(path==='/placement-grid'){const body=Object.fromEntries(['account','campaign','end'].map(k=>[k,url.searchParams.get(k)]));if(!canCampaign(user,body.account,body.campaign))return denied();return authJSON(await placements.grid(body,{reader:true}));}
   if(path==='/placements'||path==='/adgroup-revenue'){const body=Object.fromEntries(['account','campaign','start','end','adgroup'].map(k=>[k,url.searchParams.get(k)]));if(!canCampaign(user,body.account,body.campaign))return denied();return authJSON(await placements.read(body,{reader:true,groupsOnly:path==='/adgroup-revenue'}));}
   if(path==='/campaign-analysis'){const account=url.searchParams.get('account'),campaign=url.searchParams.get('campaign');if(!canCampaign(user,account,campaign))return denied();return authJSON(await analysis.list(account,campaign,{reader:true}));}
+  if(path==='/campaign-pricing'){const account=url.searchParams.get('account'),campaign=url.searchParams.get('campaign');if(!canCampaign(user,account,campaign))return denied();return authJSON(campaignPricing.read(account,campaign));}
   if(path==='/campaign-changes'){
    const account=url.searchParams.get('account'),campaign=url.searchParams.get('campaign');if(!canCampaign(user,account,campaign))return denied();campaignChanges.scope(account,campaign);
    const recent=url.searchParams.get('recent');if(recent!==null&&recent!=='7')throw new AdsError('Período inválido.',{status:400});const end=today();return authJSON({items:recent?campaignChanges.recent(account,campaign,shiftDay(end,-6),end):campaignChanges.list(account,campaign),types:changeTypes});
@@ -259,6 +260,7 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
     if(path==='/payments')return authJSON(await payments.list());
     if(path==='/google-ads-link'){const account=url.searchParams.get('account'),campaign=url.searchParams.get('campaign');if(!/^\d{10}$/.test(account||'')||!/^\d{1,20}$/.test(campaign||''))throw new AdsError('Conta ou campanha inválida.',{status:400});const data=await catalog(),selected=data.accounts.find(a=>a.id===account);if(!selected)throw new AdsError('Esta conta não está disponível para o painel.',{status:403});return new Response(null,{status:303,headers:{Location:await googleAdsLink(selected,campaign),'Cache-Control':'private, no-store','Vary':'Cookie'}});}
     if(path==='/campaign-changes'){const account=url.searchParams.get('account'),campaign=url.searchParams.get('campaign');campaignChanges.scope(account,campaign);if(!(await catalog()).accounts.some(a=>a.id===account))throw new AdsError('Conta indisponível para este painel.',{status:403});const recent=url.searchParams.get('recent');if(recent!==null&&recent!=='7')throw new AdsError('Período de alterações inválido.',{status:400});const end=today();return authJSON({items:recent?campaignChanges.recent(account,campaign,shiftDay(end,-6),end):campaignChanges.list(account,campaign),types:changeTypes,...(recent?{start:shiftDay(end,-6),end}: {})});}
+    if(path==='/campaign-pricing'){const account=url.searchParams.get('account'),campaign=url.searchParams.get('campaign');campaignChanges.scope(account,campaign);if(!(await catalog()).accounts.some(a=>a.id===account))throw new AdsError('Conta indisponível para este painel.',{status:403});return authJSON(campaignPricing.read(account,campaign));}
     if(path==='/campaign-updates'){const account=url.searchParams.get('account'),campaign=url.searchParams.get('campaign');if(!(warehouse.meta('catalog')?.accounts||[]).some(a=>a.id===account))throw new AdsError('Conta indisponível para este painel.',{status:403});return authJSON(campaignUpdates.read({account,campaign,site:url.searchParams.get('site')||'',day:url.searchParams.get('day')||today()}));}
     if(path==='/campaign-budgets')return authJSON(await budgets.listing((url.searchParams.get('accounts')||'').split(','),{refresh:false}));
     if(path==='/campaign-cpas')return authJSON({items:cpas.listing((url.searchParams.get('accounts')||'').split(','))});
@@ -337,6 +339,7 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
    if(path==='/cpa-apply'&&method==='POST')return authJSON(await cpas.apply(body));
    if(path==='/budget-preview'&&method==='POST')return authJSON(await budgets.preview(body));
    if(path==='/budget-apply'&&method==='POST')return authJSON(await budgets.apply(body));
+   if(path==='/campaign-pricing'){if(method!=='POST')return authJSON({error:'Método não permitido.'},405);campaignChanges.scope(body.account,body.campaign);if(!(await catalog()).accounts.some(a=>a.id===body.account))throw new AdsError('Conta indisponível para este painel.',{status:403});return authJSON(campaignPricing.save(body));}
    if(path==='/campaign-changes'){campaignChanges.scope(body.account,body.campaign);if(!(await catalog()).accounts.some(a=>a.id===body.account))throw new AdsError('Conta indisponível para este painel.',{status:403});return authJSON(method==='DELETE'?campaignChanges.remove(body):campaignChanges.save(body));}
    if(path==='/catalog/refresh'&&method==='POST'){if(user?.role!=='admin')return authJSON({error:'Acesso exclusivo do administrador.'},403);return authJSON(await refreshAccounts());}
    if(path==='/networks/refresh'&&method==='POST')return authJSON(await refreshNetworks());

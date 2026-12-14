@@ -1,3 +1,4 @@
+import {campaignPricingPanel} from './campaign-pricing.js';
 import {campaignUpdatesPanel} from './campaign-updates.js';
 import {adgroupRevenuePanel} from './adgroup-revenue.js';
 import {healthPanel} from './health.js';
@@ -52,6 +53,7 @@ const recentUI=recentChanges({api});
 const quickROI=campaignQuickROI({api,money,pct,recentUI,readOnly,onOpen:()=>recentUI.close()});
 let dayChanges={account:'',campaign:'',items:[]};
 const changePanel=campaignChangePanel({api,onSaved:()=>recentUI.invalidate(),onLoaded:data=>{dayChanges=data;recentUI.seed(data);if(state.view==='campaign'&&state.account===data.account&&state.campaign===data.campaign)renderDailyTable();}});
+const pricingUI=campaignPricingPanel({api,readOnly,onSaved:async()=>{recentUI.invalidate();await changePanel.refresh();}});
 const quickChangeUI=quickCampaignChange({api,readOnly,onOpen:()=>{recentUI.close();quickROI.close();},onSaved:()=>recentUI.invalidate()});
 const cpasUI=cpaEditor({api,readOnly,onOpen:()=>{recentUI.close();quickROI.close();},onChanged:async()=>{recentUI.invalidate();if(state.view==='campaign')await changePanel.refresh();}});
 const budgetsUI=budgetEditor({api,readOnly,onChanged:async()=>{recentUI.invalidate();if(state.view==='campaign')await changePanel.refresh();}});
@@ -141,7 +143,7 @@ function detailPath(row){const params=new URLSearchParams({account:row.account,c
 function selectedCampaignRows(){return campaignRows(state.run?.result,{account:state.account,campaign:state.campaign,site:$('site').value});}
 function bindCampaignLinks(){document.querySelectorAll('[data-campaign-report]').forEach(a=>a.onclick=openReportLink);}
 function renderCampaignDetail(){
- const detail=state.view==='campaign',siteDetail=state.view==='site-daily';$('site').closest('.site-control').hidden=dailyView();document.querySelector('.controls').classList.toggle('campaign-controls',dailyView());changePanel.show(detail?{account:state.account,campaign:state.campaign}:null);analysisPanel.show(detail?{account:state.account,campaign:state.campaign}:null);document.querySelector('.metrics').setAttribute('aria-label',detail?'Resultados da campanha no filtro selecionado':'Resultados dos vínculos confirmados');for(const [id,label]of [['k-cost',detail?'Custo':'Custo vinculado'],['k-revenue',detail?'Receita AdX':'Receita vinculada']])$(id).previousElementSibling.firstChild.textContent=label+' ';$('campaign-detail').hidden=!detail;$('day-result').hidden=!detail;$('search').hidden=detail;document.querySelector('.coverage-strip').hidden=detail||utilityView();const connections=utilityView();if(connections)$('campaign-nav').open=false;$('networks-panel').hidden=state.view!=='networks';$('payments-panel').hidden=state.view!=='payments';for(const selector of ['.controls','.report-meta','.metrics','.chart-card','.methodology'])document.querySelector(selector).hidden=connections;$('settings-panel').hidden=state.view!=='settings';
+ const detail=state.view==='campaign',siteDetail=state.view==='site-daily';$('site').closest('.site-control').hidden=dailyView();document.querySelector('.controls').classList.toggle('campaign-controls',dailyView());changePanel.show(detail?{account:state.account,campaign:state.campaign}:null);pricingUI.show(detail?{account:state.account,campaign:state.campaign}:null);analysisPanel.show(detail?{account:state.account,campaign:state.campaign}:null);document.querySelector('.metrics').setAttribute('aria-label',detail?'Resultados da campanha no filtro selecionado':'Resultados dos vínculos confirmados');for(const [id,label]of [['k-cost',detail?'Custo':'Custo vinculado'],['k-revenue',detail?'Receita AdX':'Receita vinculada']])$(id).previousElementSibling.firstChild.textContent=label+' ';$('campaign-detail').hidden=!detail;$('day-result').hidden=!detail;$('search').hidden=detail;document.querySelector('.coverage-strip').hidden=detail||utilityView();const connections=utilityView();if(connections)$('campaign-nav').open=false;$('networks-panel').hidden=state.view!=='networks';$('payments-panel').hidden=state.view!=='payments';for(const selector of ['.controls','.report-meta','.metrics','.chart-card','.methodology'])document.querySelector(selector).hidden=connections;$('settings-panel').hidden=state.view!=='settings';
  $('site-detail').hidden=!siteDetail;
  if(siteDetail){
   const site=$('site').value;

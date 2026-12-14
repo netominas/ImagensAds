@@ -333,3 +333,8 @@ A evolução por atualização também salva Custo/Conversão (Google Ads) e eCP
 Com `placements_hourly` e `history` habilitados, após a revisão principal diária os placements e grupos revisam os mesmos últimos sete dias uma vez por campanha/dia, incluindo campanhas com gasto somente no histórico. A receita por utm_content é compartilhada por rede no lote. Tentativas persistem no SQLite e não se repetem no mesmo dia após reinício; falhas preservam os dados e avisos existentes. Os demais ciclos continuam coletando somente hoje. Períodos anteriores a essa janela continuam usando o histórico armazenado e podem ser corrigidos em Importações manuais.
 
 O bloco de placements mostra o custo total do relatório principal, o custo incluído no ROI parcial e o custo fora do cálculo, sem ratear custos ou assumir receita zero para canais sem correspondência.
+
+
+### Regra de preço da campanha
+
+A tela de campanha registra manualmente preço mínimo, moeda (BRL/USD/EUR) e PMR desejado opcional, separados por Content, Interstitial e Reward, acima do histórico de alterações. Um preço em branco deixa o bloco não informado; zero é válido. Os registros persistem em `roi_campaign_pricing`, por conta/campanha, com revisão para detectar edições concorrentes. Cada mudança salva e seu evento de histórico são gravados na mesma transação. Eventos automáticos de regra de preço preservam antes/depois e não são editáveis pelo formulário genérico. Leitores autorizados somente consultam. Não altera GAM, consultas agendadas, receita ou cálculos de ROI. A tabela é criada de forma aditiva e segue o backup SQLite existente.
