@@ -52,13 +52,14 @@ export function createCampaignUpdates(db,{warehouse,deductions,now=()=>new Date(
   }catch(error){db.exec('ROLLBACK');throw error;}
   return {saved};
  }
- function read({account,campaign,site='',day=today()}){
+ function read({account,campaign,site='',day,start,end}){
   if(typeof account!=='string'||!/^\d{10}$/.test(account)||typeof campaign!=='string'||!/^\d{1,20}$/.test(campaign)||typeof site!=='string'||site.length>253||site==='*')throw new AdsError('Conta, campanha ou site inválido.',{status:400});
-  dateRange(day,day);if(day>today())throw new AdsError('Selecione uma data até hoje.',{status:400});
-  const scopeSite=site||'*',rows=db.prepare('SELECT id,cycle,captured_at,basis,data FROM roi_campaign_updates WHERE account=? AND campaign=? AND site=? AND day=? ORDER BY captured_at,id').all(account,campaign,scopeSite,day);
-  let previous=null;const items=rows.map(r=>{const current={...JSON.parse(r.data),cycle:r.cycle,captured_at:r.captured_at,basis:r.basis},delta=updateDifference(current,previous);previous=current;const {basis,deductions:settings,...visible}=current;return {...visible,cost_per_conversion:visible.cost_per_conversion??null,ecpm:visible.ecpm??null,deductions:deductionSummary(settings),delta};});
+  if((start==null)!==(end==null)||day!=null&&start!=null)throw new AdsError('Informe um dia ou um período completo.',{status:400});
+  start=start??day??today();end=end??day??today();dateRange(start,end);if(end>today())throw new AdsError('Selecione datas até hoje.',{status:400});
+  const scopeSite=site||'*',rows=db.prepare('SELECT id,day,cycle,captured_at,basis,data FROM roi_campaign_updates WHERE account=? AND campaign=? AND site=? AND day BETWEEN ? AND ? ORDER BY day,captured_at,id').all(account,campaign,scopeSite,start,end);
+  let previous=null,previousDay=null;const items=rows.map(r=>{if(r.day!==previousDay)previous=null;const current={...JSON.parse(r.data),day:r.day,cycle:r.cycle,captured_at:r.captured_at,basis:r.basis},delta=updateDifference(current,previous);previous=current;previousDay=r.day;const {basis,deductions:settings,...visible}=current;return {...visible,cost_per_conversion:visible.cost_per_conversion??null,ecpm:visible.ecpm??null,deductions:deductionSummary(settings),delta};});
   const days=db.prepare('SELECT DISTINCT day FROM roi_campaign_updates WHERE account=? AND campaign=? AND site=? ORDER BY day DESC').all(account,campaign,scopeSite).map(r=>r.day);
-  return {account,campaign,site,day,timezone:'America/Sao_Paulo',currency:'BRL',items,days};
+  return {account,campaign,site,day:start===end?start:null,start,end,timezone:'America/Sao_Paulo',currency:'BRL',items,days};
  }
  return {capture,read};
 }

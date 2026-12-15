@@ -53,7 +53,7 @@ test('scheduled collections persist observations with no extra provider calls; r
   let data=await(await request('/campaign-updates?account='+account+'&campaign='+campaign+'&site='+site+'&day='+day)).json();assert.equal(data.items.length,1);assert.equal(data.items[0].profit,50);
   c=140;r=190;warehouse.putMeta('auto_sync',{last_attempt:'2020-01-01T00:00:00Z',last_regular_at:'2020-01-01T00:00:00Z'});await api.automaticTick();assert.deepEqual(calls,{cost:2,gam:2,keys:2,events:1,rates:2});
   const reader={role:'reader',grants:[{account,campaigns:[campaign]}]};data=await(await request('/campaign-updates?account='+account+'&campaign='+campaign+'&site='+site+'&day='+day,reader)).json();assert.equal(data.items.length,2);assert.equal(data.items[1].delta.cost,40);assert.equal(data.items[1].delta.roi,0);
-  const before={...calls};await request('/campaign-updates?account='+account+'&campaign='+campaign);assert.deepEqual(calls,before,'Reading the block must not query providers');
+  const before={...calls};const rangeData=await(await request('/campaign-updates?account='+account+'&campaign='+campaign+'&site='+site+'&start='+shiftDay(day,-29)+'&end='+day,reader)).json();assert.equal(rangeData.start,shiftDay(day,-29));assert.equal(rangeData.items.length,2);await request('/campaign-updates?account='+account+'&campaign='+campaign);assert.deepEqual(calls,before,'Reading the block must not query providers');
   assert.equal((await request('/campaign-updates?account='+account+'&campaign=99',reader)).status,403);assert.equal((await request('/campaign-updates?account='+other+'&campaign='+campaign,reader)).status,403);assert.equal((await request('/campaign-updates',reader,{account,campaign})).status,403);
   warehouse.putMeta('automation_settings',{ads:false,gam:false});await api.automaticTick();assert.deepEqual(calls,before,'No collection when all automatic sources are disabled');
   warehouse.putMeta('automation_settings',{ads:true,gam:false,history:false});warehouse.putMeta('auto_sync',{last_attempt:'2020-01-01T00:00:00Z',last_regular_at:'2020-01-01T00:00:00Z'});await api.automaticTick();data=await(await request('/campaign-updates?account='+account+'&campaign='+campaign+'&site='+site+'&day='+day)).json();assert.equal(data.items.length,2,'Single-source collection cannot create a paired observation');
@@ -74,4 +74,20 @@ test('update metrics use native conversion/impression weighting and retain gross
 });
 test('old observations and absent conversion/GAM metric data remain unavailable, without backfilling from current facts',()=>{
  const f=fixture();try{f.save();f.capture();let item=f.read().items[0];assert.equal(item.cost_per_conversion,null);assert.equal(item.ecpm,null);f.db.prepare("UPDATE roi_campaign_updates SET data=json_remove(data,'$.cost_per_conversion','$.ecpm')").run();item=f.read().items[0];assert.equal(item.cost_per_conversion,null);assert.equal(item.ecpm,null);}finally{f.db.close();}
+});
+
+
+test('date ranges read saved observations in chronological order and restart deltas every day, including gaps',()=>{
+ const f=fixture();try{
+  f.save();f.capture('today');const saved=f.db.prepare('SELECT * FROM roi_campaign_updates WHERE site=?').get(site),previous=shiftDay(day,-2),missing=shiftDay(day,-1);
+  const insert=f.db.prepare('INSERT INTO roi_campaign_updates(cycle,account,campaign,site,day,captured_at,basis,data) VALUES (?,?,?,?,?,?,?,?)');
+  const initial=JSON.parse(saved.data);
+  for(const [cycle,hour,c,r] of [['old-first','09',70,90],['old-second','10',80,105]])insert.run(cycle,account,campaign,site,previous,previous+'T'+hour+':00:00Z',saved.basis,JSON.stringify({...initial,cost:c,revenue:r,profit:r-c,roi:(r-c)/c}));
+  let result=f.service.read({account,campaign,site,start:previous,end:day});
+  assert.deepEqual(result.items.map(r=>r.day),[previous,previous,day]);assert.equal(result.start,previous);assert.equal(result.end,day);assert.equal(result.day,null);
+  assert.equal(result.items[0].delta.status,'first');assert.equal(result.items[1].delta.cost,10);assert.equal(result.items[1].delta.revenue,15);assert.equal(result.items[2].delta.status,'first');assert.equal(result.items[2].delta.cost,null);
+  assert.ok(!result.items.some(r=>r.day===missing));assert.equal(f.service.read({account,campaign,site,start:missing,end:missing}).items.length,0);
+  assert.equal(f.service.read({account,campaign,site:'',start:previous,end:day}).items.length,1,'Site observations cannot leak into the whole-campaign series');
+  for(const patch of [{start:previous},{start:day,end:previous},{start:previous,end:shiftDay(day,1)},{start:shiftDay(day,-93),end:day},{start:'2026-02-30',end:day},{day,start:previous,end:day}])assert.throws(()=>f.service.read({account,campaign,site,...patch}),e=>e.status===400);
+ }finally{f.db.close();}
 });

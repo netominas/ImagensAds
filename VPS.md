@@ -338,3 +338,8 @@ O bloco de placements mostra o custo total do relatório principal, o custo incl
 ### Regra de preço da campanha
 
 A tela de campanha registra manualmente preço mínimo, moeda (BRL/USD/EUR) e PMR desejado opcional, separados por Content, Interstitial e Reward, acima do histórico de alterações. Um preço em branco deixa o bloco não informado; zero é válido. Os registros persistem em `roi_campaign_pricing`, por conta/campanha, com revisão para detectar edições concorrentes. Cada mudança salva e seu evento de histórico são gravados na mesma transação. Eventos automáticos de regra de preço preservam antes/depois e não são editáveis pelo formulário genérico. Leitores autorizados somente consultam. Não altera GAM, consultas agendadas, receita ou cálculos de ROI. A tabela é criada de forma aditiva e segue o backup SQLite existente.
+
+
+### Período da evolução por atualização
+
+A leitura de `campaign-updates` aceita `start` e `end` (até 93 dias), preservando compatibilidade com `day`. Os filtros Hoje, Ontem, 7/14/30 dias incluindo hoje e personalizado consultam exclusivamente snapshots salvos. Cada linha traz seu dia; diferenças reiniciam diariamente e não cruzam dias sem registros. O histórico não é recriado a partir dos totais diários nem aciona APIs de provedores.
