@@ -35,10 +35,11 @@ test('VPS activation is single-use; data is authenticated and HTTPS cookies surv
   assert.equal((await send('/apps/criativos/api/data/images/test-image',null,cookie,'GET')).status,200);
   assert.equal((await send('/api/data/images/test-image',null,cookie,'DELETE')).status,200);
   assert.equal((await send('/api/data/images/test-image',null,cookie,'GET')).status,404);
-  const token='d'.repeat(64),input={token,provider:'gemini',model:'test-model',prompt:'test prompt',theme:'Test',width:336,height:280,count:1};
+  const token='d'.repeat(64),input={token,provider:'gemini',model:'test-model',prompt:'test prompt',promptName:'Estilo da campanha',theme:'Test',width:336,height:280,count:1};
   assert.equal((await send('/.netlify/functions/generate-background',input,cookie)).status,202);
   for(let i=0;i<50&&storage.images().length===0;i++)await new Promise(r=>setTimeout(r,10));
   assert.equal(storage.images()[0].prompt,'test prompt');assert.ok(storage.image(token+'-0'));
+  const [saved]=await (await send('/apps/criativos/api/data/images',null,cookie,'GET')).json();assert.equal(saved.promptName,'Estilo da campanha');
   assert.equal((await send('/.netlify/functions/generate-background',input,cookie)).status,202);
   await new Promise(r=>setTimeout(r,20));assert.equal(providerCalls,1);
   assert.equal(storage.db.prepare("SELECT count(*) AS n FROM entries WHERE scope='jobs' AND key LIKE '%/image-%'").get().n,0);

@@ -194,7 +194,8 @@ export function createAppServer({env=process.env,authStore=memoryStore(),jobStor
         if(activeJobs>=2)return send(authJSON({error:'Há gerações em andamento. Aguarde a conclusão.'},429));
         let outputStore=jobStore;
         if(storage){
-          const meta={theme:String(input.theme||'Criativo').slice(0,3000),prompt:input.prompt,model:input.model,provider:input.provider,w:input.width,h:input.height,jobToken:input.token,created:Date.now(),branding:input.branding};
+          const promptName=typeof input.promptName==='string'?input.promptName.trim().slice(0,200):undefined;
+          const meta={theme:String(input.theme||'Criativo').slice(0,3000),prompt:input.prompt,promptName:promptName||undefined,model:input.model,provider:input.provider,w:input.width,h:input.height,jobToken:input.token,created:Date.now(),branding:input.branding};
           outputStore={...jobStore,async set(key,value,options){
             const match=key.match(/\/image-(\d+)$/);
             if(match){const index=Number(match[1]);const b=Buffer.from(value);const mime=b[0]===137?'image/png':b.toString('ascii',0,4)==='RIFF'?'image/webp':'image/jpeg';storage.addImage({...meta,id:`${input.token}-${index}`,index},mime,b);return {modified:true};}
