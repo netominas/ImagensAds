@@ -6,6 +6,7 @@ import {fileURLToPath} from 'node:url';
 import {runJob,validate} from './lib/generation.mjs';
 import {dataAPI} from './lib/data-api.mjs';
 import {createCopyAPI} from './lib/copy-api.mjs';
+import {createBrandsAPI} from './lib/creative-brands.mjs';
 import {hashPassword,authSettings} from './lib/auth.mjs';
 import {timingSafeEqual} from 'node:crypto';
 import {memoryStore} from './lib/memory-store.mjs';
@@ -19,6 +20,7 @@ import {createMeta} from './apps/grupos/meta.mjs';
 
 export function createAppServer({env=process.env,authStore=memoryStore(),jobStore=memoryStore(),generate,generateText,storage,googleAds,googleGenerateText,googleGenerateImage,roiOptions,meta}={}){
   const copyAPI=storage?createCopyAPI(storage,generateText):null;
+  const brandsAPI=storage?createBrandsAPI(storage):null;
   const financeAPI=storage?createFinanceAPI(storage):null;
   const gruposAPI=storage?createGruposAPI(storage,{meta:meta||createMeta(env)}):null;
   const googleAPI=storage?createGoogleAdsAPI(storage,{env,...(googleAds?{google:googleAds}:{}),...(googleGenerateText?{generateText:googleGenerateText}:{}),...(googleGenerateImage?{generateImage:googleGenerateImage}:{})}):null;
@@ -26,7 +28,7 @@ export function createAppServer({env=process.env,authStore=memoryStore(),jobStor
   const users=storage?createUsers(storage.db,env):null;if(users)authStore.users=users;
   let activeJobs=0;
   const allowed=new Set(['index.html','login.js','login.css','access.js','activate.html','activate.js','favicon.svg','dashboard.js','dashboard.css','users.js','users.css']);
-  const creativeAssets=new Set(['app.js','core.js','styles.css','copy.js','copy-core.js','copy.css']);
+  const creativeAssets=new Set(['app.js','core.js','styles.css','copy.js','copy-core.js','copy.css','brands.js','brands.css','branding-core.js']);
   const financeAssets=new Set(['app.js','fixed.js','catalog.js','filters.js','navigation.js','colors.js','style.css']);
   const gruposAssets=new Set(['app.js','grupo.js','numeros.js','agrupamentos.js','agrupamento.js','campanhas.js','campanha.js','common.js','style.css']);
   const financeReadPaths=new Set(['/apps/financas/api/fixed','/apps/financas/api/expenses']);
@@ -173,7 +175,10 @@ export function createAppServer({env=process.env,authStore=memoryStore(),jobStor
         Object.assign(env,admin);delete env.SETUP_TOKEN;
         return send(authJSON({ok:true}));
       }
-      if(isData)return send(await (url.pathname.startsWith('/api/data/cop')?copyAPI(request):dataAPI(request,storage)));
+      if(isData){
+        const brandRoute=/^\/api\/data\/(?:brands|logos)(?:\/|$)/.test(url.pathname)||/^\/api\/data\/images\/[^/]+\/(?:branding|branded)$/.test(url.pathname);
+        return send(await (brandRoute?brandsAPI.api(request):url.pathname.startsWith('/api/data/cop')?copyAPI(request):dataAPI(request,storage)));
+      }
       if(['/api/login','/.netlify/functions/login'].includes(url.pathname))return send(await login(request,authStore,{env,ip:req.socket.remoteAddress}));
       if(['/api/logout','/.netlify/functions/logout'].includes(url.pathname))return send(await logout(request,authStore));
       if(['/api/session','/.netlify/functions/session'].includes(url.pathname))return send(await sessionStatus(request,authStore,env));
@@ -185,20 +190,21 @@ export function createAppServer({env=process.env,authStore=memoryStore(),jobStor
         if(url.pathname.endsWith('/job'))return send(await serveJob(request,jobStore));
         if(req.method!=='POST')return send(authJSON({error:'Método não permitido.'},405));
         if(!sameOrigin(request))return send(authJSON({error:'Origem não permitida.'},403));
-        let input;try{const data=JSON.parse(raw);if(storage)data.apiKey=(await storage.keys())[data.provider]||data.apiKey;input=validate(data);}catch(e){return send(authJSON({error:e.message},400));}
+        let input;try{const data=JSON.parse(raw);if(storage)data.apiKey=(await storage.keys())[data.provider]||data.apiKey;input=validate(data);input.branding=brandsAPI?brandsAPI.validateBranding(data.branding):null;}catch(e){return send(authJSON({error:e.message},400));}
         if(activeJobs>=2)return send(authJSON({error:'Há gerações em andamento. Aguarde a conclusão.'},429));
         let outputStore=jobStore;
         if(storage){
-          const meta={theme:String(input.theme||'Criativo').slice(0,3000),prompt:input.prompt,model:input.model,provider:input.provider,w:input.width,h:input.height,jobToken:input.token,created:Date.now()};
+          const meta={theme:String(input.theme||'Criativo').slice(0,3000),prompt:input.prompt,model:input.model,provider:input.provider,w:input.width,h:input.height,jobToken:input.token,created:Date.now(),branding:input.branding};
           outputStore={...jobStore,async set(key,value,options){
             const match=key.match(/\/image-(\d+)$/);
             if(match){const index=Number(match[1]);const b=Buffer.from(value);const mime=b[0]===137?'image/png':b.toString('ascii',0,4)==='RIFF'?'image/webp':'image/jpeg';storage.addImage({...meta,id:`${input.token}-${index}`,index},mime,b);return {modified:true};}
             return jobStore.set(key,value,options);
           }};
         }
+        const releaseBranding=brandsAPI?.retainBranding(input.branding)||(()=>{});
         send(new Response(null,{status:202}));
         activeJobs++;
-        runJob(input,outputStore,generate).catch(()=>console.error('Falha na execução da geração.')).finally(()=>activeJobs--);
+        runJob(input,outputStore,generate).catch(()=>console.error('Falha na execução da geração.')).finally(()=>{activeJobs--;releaseBranding();});
         return;
       }
       if(originalPath.startsWith('/apps/financas/')){
