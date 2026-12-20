@@ -40,7 +40,8 @@ export function createAdManager({env=process.env,fetcher=fetch,wait=ms=>new Prom
  }
  async function download(url){
   const u=new URL(url);if(u.protocol!=='https:'||u.username||u.password||u.port||!['storage.googleapis.com','ads.google.com','admanager.google.com','googleads.g.doubleclick.net'].includes(u.hostname)&&!u.hostname.endsWith('.storage.googleapis.com'))throw new AdsError('Destino de download do relatório não permitido.');
-  const response=await fetcher(u,{redirect:'error',signal:AbortSignal.timeout(60000)});if(!response.ok)throw new AdsError('Falha ao baixar relatório do Ad Manager.');
+  const response=await fetcher(u,{redirect:'error',signal:AbortSignal.timeout(60000)});
+  if(!response.ok)throw new AdsError(`Falha ao baixar relatório do Ad Manager (HTTP ${response.status} em ${u.hostname}).`);
   let size=0;const chunks=[];for await(const chunk of response.body){size+=chunk.length;if(size>25000000)throw new AdsError('Relatório grande demais. Reduza o período.');chunks.push(chunk);}let buffer=Buffer.concat(chunks);if(buffer[0]===31&&buffer[1]===139)buffer=gunzipSync(buffer,{maxOutputLength:50000000});return parse(buffer,{columns:true,bom:true,skip_empty_lines:true,max_record_size:1000000});
  }
  async function report(network,{start,end,key,additionalKeys=[],mode='CUSTOM_DIMENSION',progress=()=>{}}){
