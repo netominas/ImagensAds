@@ -67,8 +67,10 @@ export function createAdManager({env=process.env,fetcher=fetch,wait=ms=>new Prom
   const u=new URL(url);if(u.protocol!=='https:'||u.username||u.password||u.port||!['storage.googleapis.com','ads.google.com','admanager.google.com','googleads.g.doubleclick.net'].includes(u.hostname)&&!u.hostname.endsWith('.storage.googleapis.com'))throw new AdsError('Destino de download do relatório não permitido.');
   const response=await fetcher(u,{redirect:'error',signal:AbortSignal.timeout(60000)});
   if(!response.ok){
-   const detail=/(?:^|\.)storage\.googleapis\.com$/.test(u.hostname)?await storageError(response):'';
-   throw new AdsError(`Falha ao baixar relatório do Ad Manager (HTTP ${response.status} em ${u.hostname}${detail?' · '+detail:''}).`);
+   const isStorage=/(?:^|\.)storage\.googleapis\.com$/.test(u.hostname);
+   const detail=isStorage?await storageError(response):'';
+   const details=isStorage&&response.status===403?['GAM_STORAGE_FORBIDDEN']:[];
+   throw new AdsError(`Falha ao baixar relatório do Ad Manager (HTTP ${response.status} em ${u.hostname}${detail?' · '+detail:''}).`,{details});
   }
   let size=0;const chunks=[];for await(const chunk of response.body){size+=chunk.length;if(size>25000000)throw new AdsError('Relatório grande demais. Reduza o período.');chunks.push(chunk);}let buffer=Buffer.concat(chunks);if(buffer[0]===31&&buffer[1]===139)buffer=gunzipSync(buffer,{maxOutputLength:50000000});return parse(buffer,{columns:true,bom:true,skip_empty_lines:true,max_record_size:1000000});
  }
@@ -82,8 +84,14 @@ export function createAdManager({env=process.env,fetcher=fetch,wait=ms=>new Prom
   progress('Processando relatório de receita…');
   for(let i=0;i<80;i++){
    const status=await soap(network,'ReportService','getReportJobStatus',`<reportJobId>${jid}</reportJobId>`);if(status==='COMPLETED'){
-    const url=await soap(network,'ReportService','getReportDownloadUrlWithOptions',`<reportJobId>${jid}</reportJobId><reportDownloadOptions><exportFormat>CSV_DUMP</exportFormat><includeReportProperties>false</includeReportProperties><includeTotalsRow>false</includeTotalsRow><useGzipCompression>false</useGzipCompression></reportDownloadOptions>`);
-    return {rows:await download(url),report_id:jid,mode,key};
+    const downloadReport=async gzip=>download(await soap(network,'ReportService','getReportDownloadUrlWithOptions',`<reportJobId>${jid}</reportJobId><reportDownloadOptions><exportFormat>CSV_DUMP</exportFormat><includeReportProperties>false</includeReportProperties><includeTotalsRow>false</includeTotalsRow><useGzipCompression>${gzip}</useGzipCompression></reportDownloadOptions>`));
+    let rows;
+    try{rows=await downloadReport(false);}catch(error){
+     if(!(error instanceof AdsError&&error.details.includes('GAM_STORAGE_FORBIDDEN')))throw error;
+     // Request a different export of the completed job without running the report again.
+     rows=await downloadReport(true);
+    }
+    return {rows,report_id:jid,mode,key};
    }if(status==='FAILED')throw new AdsError('O relatório do Ad Manager falhou.');await wait(3000);
   }throw new AdsError('O relatório está demorando. Tente um período menor.');
  }
