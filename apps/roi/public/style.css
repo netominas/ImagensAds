@@ -197,3 +197,23 @@ button.campaign-cpa-value,button.campaign-cpa-indicator{cursor:pointer}button.ca
   .metric strong{font-size:clamp(17px,5vw,24px);overflow-wrap:anywhere}
   .adgroup-content,.adgroup-item{min-width:0}
 }
+
+.campaign-cell-layout{display:contents}
+@media (max-width:700px){
+  .campaign-cell-layout{
+    display:grid;
+    grid-template-columns:minmax(0,1fr);
+    grid-template-areas:"name" "budget" "actions";
+    row-gap:6px;
+  }
+  .campaign-cell-layout .campaign-title-row{display:contents}
+  .campaign-cell-layout .campaign-name{grid-area:name}
+  .campaign-cell-layout .campaign-meta{grid-area:budget;margin-top:0}
+  .campaign-cell-layout .campaign-row-actions{
+    grid-area:actions;
+    display:flex;
+    flex-wrap:wrap;
+    align-items:center;
+    gap:10px;
+  }
+}
