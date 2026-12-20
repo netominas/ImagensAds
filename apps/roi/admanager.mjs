@@ -7,6 +7,31 @@ import {AdsError} from '../google-ads/client.mjs';
 
 export const array=value=>value==null?[]:Array.isArray(value)?value:[value];
 export const xml=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c]));
+
+async function storageError(response){
+ const chunks=[];
+ let size=0;
+ try{
+  for await(const chunk of response.body){
+   size+=chunk.length;
+   if(size>16384)break;
+   chunks.push(chunk);
+  }
+ }catch{}
+ const body=Buffer.concat(chunks).toString('utf8');
+ const code=body.match(/<Code>([A-Za-z]{1,50})<\/Code>/)?.[1];
+ const message=body.match(/<Message>([^<]{1,500})<\/Message>/)?.[1]||'';
+ const details=body.match(/<Details>([^<]{1,1000})<\/Details>/)?.[1]||'';
+ const reason=Object.entries({
+  'link expirado': /(?:request|signature|url).*expir/i,
+  'assinatura ainda não válida': /not yet (?:valid|active)|used too early/i,
+  'chave de assinatura inválida': /invalid access id|invalid.*signing key|signature.*key.*not (?:valid|found)/i,
+  'acesso ao arquivo negado': /storage\.objects\.get|permission.*denied/i,
+  'conta de faturamento desativada': /billing.*(?:disabled|closed|inactive)/i
+ }).find(([,pattern])=>pattern.test(`${message} ${details}`))?.[0];
+ return [code,reason].filter(Boolean).join(' · ');
+}
+
 export function dateRange(start,end){
  for(const d of [start,end])if(!/^\d{4}-\d{2}-\d{2}$/.test(d)||!Number.isFinite(Date.parse(d))||new Date(d).toISOString().slice(0,10)!==d)throw new AdsError('Datas inválidas.',{status:400});
  if(start>end||(Date.parse(end)-Date.parse(start))/86400000>92)throw new AdsError('Use um período de até 93 dias.',{status:400});
@@ -41,7 +66,10 @@ export function createAdManager({env=process.env,fetcher=fetch,wait=ms=>new Prom
  async function download(url){
   const u=new URL(url);if(u.protocol!=='https:'||u.username||u.password||u.port||!['storage.googleapis.com','ads.google.com','admanager.google.com','googleads.g.doubleclick.net'].includes(u.hostname)&&!u.hostname.endsWith('.storage.googleapis.com'))throw new AdsError('Destino de download do relatório não permitido.');
   const response=await fetcher(u,{redirect:'error',signal:AbortSignal.timeout(60000)});
-  if(!response.ok)throw new AdsError(`Falha ao baixar relatório do Ad Manager (HTTP ${response.status} em ${u.hostname}).`);
+  if(!response.ok){
+   const detail=/(?:^|\.)storage\.googleapis\.com$/.test(u.hostname)?await storageError(response):'';
+   throw new AdsError(`Falha ao baixar relatório do Ad Manager (HTTP ${response.status} em ${u.hostname}${detail?' · '+detail:''}).`);
+  }
   let size=0;const chunks=[];for await(const chunk of response.body){size+=chunk.length;if(size>25000000)throw new AdsError('Relatório grande demais. Reduza o período.');chunks.push(chunk);}let buffer=Buffer.concat(chunks);if(buffer[0]===31&&buffer[1]===139)buffer=gunzipSync(buffer,{maxOutputLength:50000000});return parse(buffer,{columns:true,bom:true,skip_empty_lines:true,max_record_size:1000000});
  }
  async function report(network,{start,end,key,additionalKeys=[],mode='CUSTOM_DIMENSION',progress=()=>{}}){

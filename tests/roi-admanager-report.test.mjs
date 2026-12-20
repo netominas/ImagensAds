@@ -11,9 +11,13 @@ test('GAM custom dimension requests follow the SOAP schema order through report 
  const {privateKey}=generateKeyPairSync('rsa',{modulusLength:2048});
  await writeFile(file,JSON.stringify({type:'service_account',client_email:'test@example.iam.gserviceaccount.com',
   private_key:privateKey.export({type:'pkcs8',format:'pem'}),token_uri:'https://oauth2.googleapis.com/token'}));
+ let downloadStatus=200;
  const fetcher=async(url,options)=>{
   if(String(url)==='https://oauth2.googleapis.com/token')return Response.json({access_token:'mock',expires_in:3600});
-  if(String(url)==='https://storage.googleapis.com/roi-test/report')return new Response('Dimension.DATE,Dimension.DOMAIN\n2026-11-17,example.com\n');
+  if(String(url)==='https://storage.googleapis.com/roi-test/report'){
+   if(downloadStatus===403)return new Response('<Error><Code>AccessDenied</Code><Details>Request has expired. Private URL parameters here.</Details></Error>',{status:403});
+   return new Response('Dimension.DATE,Dimension.DOMAIN\n2026-11-17,example.com\n');
+  }
   const method=options.headers.SOAPAction;
   let value;
   if(method==='runReportJob'){
@@ -31,6 +35,10 @@ test('GAM custom dimension requests follow the SOAP schema order through report 
   const report=await client.report('1234',{start:'2026-11-17',end:'2026-11-17',key:'1',additionalKeys:['2']});
   assert.equal(report.report_id,'55');
   assert.equal(report.rows[0]['Dimension.DOMAIN'],'example.com');
+  downloadStatus=403;
+  await assert.rejects(client.report('1234',{start:'2026-11-17',end:'2026-11-17',key:'1',additionalKeys:['2']}),{
+   message:'Falha ao baixar relatório do Ad Manager (HTTP 403 em storage.googleapis.com · AccessDenied · link expirado).'
+  });
  }finally{
   assert.ok(resolve(directory).startsWith(resolve(tmpdir())+sep));
   await rm(directory,{recursive:true,force:true});
