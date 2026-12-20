@@ -25,11 +25,20 @@ window.addEventListener('storage',e=>{if(e.key==='adstudio-logout')location.repl
 window.addEventListener('pageshow',e=>{if(e.persisted)location.reload();});
 const $=id=>document.getElementById(id),esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const sidebarKey='roi-sidebar-hidden';
-function setSidebarHidden(hidden,persist=false){document.body.classList.toggle('sidebar-hidden',hidden);$('roi-sidebar').hidden=hidden;$('sidebar-toggle').setAttribute('aria-expanded',String(!hidden));$('sidebar-collapse')?.setAttribute('aria-expanded',String(!hidden));const label=hidden?'Mostrar menu lateral':'Esconder menu lateral';$('sidebar-toggle').setAttribute('aria-label',label);$('sidebar-toggle').title=label;if(hidden)$('campaign-nav').open=false;if(persist)try{localStorage.setItem(sidebarKey,hidden?'true':'false');}catch{}}
-try{setSidebarHidden(localStorage.getItem(sidebarKey)==='true');}catch{setSidebarHidden(false);}
+function setSidebarHidden(hidden,persist=false){document.body.classList.toggle('sidebar-hidden',hidden);$('roi-sidebar').hidden=hidden;$('sidebar-toggle').setAttribute('aria-expanded',String(!hidden));$('sidebar-collapse')?.setAttribute('aria-expanded',String(!hidden));const label=hidden?'Mostrar menu lateral':'Esconder menu lateral';$('sidebar-toggle').setAttribute('aria-label',label);$('sidebar-toggle').title=label;if(hidden)$('campaign-nav').open=false;if(persist&&!phoneLayout.matches)try{localStorage.setItem(sidebarKey,hidden?'true':'false');}catch{}}
+const phoneLayout=matchMedia('(max-width: 700px)');
+function restoreSidebar(){
+ let hidden=phoneLayout.matches;
+ if(!hidden)try{hidden=localStorage.getItem(sidebarKey)==='true';}catch{}
+ setSidebarHidden(hidden);
+}
+restoreSidebar();
+phoneLayout.addEventListener('change',restoreSidebar);
+if('serviceWorker' in navigator)navigator.serviceWorker.register('/apps/roi/sw.js').catch(()=>{});
+
 $('sidebar-toggle').onclick=()=>setSidebarHidden(!document.body.classList.contains('sidebar-hidden'),true);
 if($('sidebar-collapse'))$('sidebar-collapse').onclick=()=>{setSidebarHidden(true,true);$('sidebar-toggle').focus();};
-addEventListener('storage',event=>{if(event.key===sidebarKey)setSidebarHidden(event.newValue==='true');});
+addEventListener('storage',event=>{if(event.key===sidebarKey&&!phoneLayout.matches)setSidebarHidden(event.newValue==='true');});
 const state={view:'campaigns',searchOpen:false,catalog:null,run:null,busy:false,sort:'cost',direction:-1,exportRows:[],messages:[],archive:false,requestToken:0,loading:false,watching:null,readTimer:null};
 const metricTitles={campaign_date:'Data de criação confirmada; quando indisponível, usa a data de início. Datas no fuso da conta Google Ads.',ads_cpc:'CPC médio Google Ads · ponderado pelos cliques, em BRL',conversion_rate:'Taxa de conversão Google Ads · ponderada pelas interações elegíveis',cost_per_conversion:'Custo por conversão Google Ads · em BRL, ponderado pelas conversões',ecpm:'eCPM Ad Exchange · receita por mil impressões, em BRL',cpc:'CPC Ad Exchange · valor ganho por clique, em BRL',pmr:'Taxa de correspondência programática: respostas programáticas ÷ solicitações elegíveis'};
 const metricMoney=v=>v==null?'—':new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL',minimumFractionDigits:2,maximumFractionDigits:4}).format(v);

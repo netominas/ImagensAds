@@ -45,6 +45,19 @@ export function createAppServer({env=process.env,authStore=memoryStore(),jobStor
       const origin=env.APP_ORIGIN||`http://${req.headers.host}`,url=new URL(req.url,origin);
       const originalPath=url.pathname;
       const redirect=location=>new Response(null,{status:303,headers:{Location:location,'Cache-Control':'no-store'}});
+      const roiInstallFiles={
+        '/apps/roi/manifest.webmanifest':'application/manifest+json',
+        '/apps/roi/icon-192.png':'image/png',
+        '/apps/roi/icon-512.png':'image/png',
+        '/apps/roi/sw.js':'text/javascript; charset=utf-8'
+      };
+      if(Object.hasOwn(roiInstallFiles,originalPath)){
+        if(!['GET','HEAD'].includes(req.method))return send(authJSON({error:'Método não permitido.'},405));
+        const file=new URL('./apps/roi/public/'+originalPath.split('/').pop(),import.meta.url);
+        return send(new Response(req.method==='HEAD'?null:await readFile(file),{headers:{
+          'Content-Type':roiInstallFiles[originalPath],'Cache-Control':'no-cache'
+        }}));
+      }
       const session=await getSession(new Request(url,{headers:req.headers}),authStore,env);
       const whatsappRead=['GET','HEAD'].includes(req.method)&&canWhatsApp(session)&&(
         ['/apps/roi/whatsapp','/apps/roi/whatsapp.js','/apps/roi/style.css'].includes(originalPath)||

@@ -1,0 +1,15 @@
+{
+  "id": "/apps/roi/",
+  "name": "AK Workspace · Inteligência de ROI",
+  "short_name": "AK ROI",
+  "lang": "pt-BR",
+  "start_url": "/apps/roi/",
+  "scope": "/apps/roi/",
+  "display": "standalone",
+  "theme_color": "#0d3056",
+  "background_color": "#f4f6f8",
+  "icons": [
+    {"src":"icon-192.png","sizes":"192x192","type":"image/png","purpose":"any"},
+    {"src":"icon-512.png","sizes":"512x512","type":"image/png","purpose":"any"}
+  ]
+}
