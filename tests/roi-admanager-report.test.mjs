@@ -25,7 +25,9 @@ test('GAM custom dimension requests follow the SOAP schema order through report 
    assert.deepEqual(JSON.parse(options.body).reportDefinition.dimensions,['DATE','TOP_PRIVATE_DOMAIN','KEY_VALUES_NAME']);
    return Response.json({name:'networks/1234/reports/44'});
   }
-  if(String(url)===prefix+'/44:run')return Response.json({done:true,response:{reportResult:'networks/1234/reports/44/results/1'}});
+  const operation='networks/1234/operations/reports/runs/55';
+  if(String(url)===prefix+'/44:run')return Response.json({name:operation});
+  if(String(url)==='https://admanager.googleapis.com/v1/'+operation)return Response.json({done:true,response:{reportResult:'networks/1234/reports/44/results/1'}});
   if(String(url)===prefix+'/44/results/1:fetchRows?pageSize=10000')return Response.json({rows:[{
    dimensionValues:[{intValue:'20261117'},{stringValue:'example.com'},{stringValue:'utm_campaign=123'}],
    metricValueGroups:[{primaryValues:['100','3000000','10','30000000','300000','200','400'].map(intValue=>({intValue}))}]
@@ -46,7 +48,7 @@ test('GAM custom dimension requests follow the SOAP schema order through report 
   return new Response(`<Envelope><Body><${method}Response><rval>${value}</rval></${method}Response></Body></Envelope>`);
  };
  try{
-  const client=createAdManager({env:{GOOGLE_AD_MANAGER_CREDENTIALS_FILE:file},fetcher});
+  const client=createAdManager({env:{GOOGLE_AD_MANAGER_CREDENTIALS_FILE:file},fetcher,wait:async()=>{}});
   const report=await client.report('1234',{start:'2026-11-17',end:'2026-11-17',key:'1',additionalKeys:['2']});
   assert.equal(report.report_id,'55');
   assert.equal(report.rows[0]['Dimension.DOMAIN'],'example.com');

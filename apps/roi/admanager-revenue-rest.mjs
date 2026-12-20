@@ -32,7 +32,7 @@ export async function restCampaignRevenue({request,wait,network,start,end,key,re
  progress('Processando relatório interativo de receita…');
  let operation=await request(resource+':run',{method:'POST'});
  for(let attempt=0;!operation.done&&attempt<16;attempt++){
-  if(!new RegExp(`^networks/${network}/operations/[a-zA-Z0-9_-]+$`).test(operation.name))throw new AdsError('Operação de relatório interativo inválida.');
+  if(!new RegExp(`^networks/${network}/operations/reports/runs/[a-zA-Z0-9_-]+$`).test(operation.name))throw new AdsError('Operação de relatório interativo inválida.');
   await wait(Math.min(5000*2**attempt,15000));
   operation=await request(operation.name);
  }
