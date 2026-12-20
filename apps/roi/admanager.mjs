@@ -4,6 +4,7 @@ import {gunzipSync} from 'node:zlib';
 import {XMLParser} from 'fast-xml-parser';
 import {parse} from 'csv-parse/sync';
 import {AdsError} from '../google-ads/client.mjs';
+import {restCampaignRevenue} from './admanager-revenue-rest.mjs';
 
 export const array=value=>value==null?[]:Array.isArray(value)?value:[value];
 export const xml=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c]));
@@ -74,7 +75,7 @@ export function createAdManager({env=process.env,fetcher=fetch,wait=ms=>new Prom
   }
   let size=0;const chunks=[];for await(const chunk of response.body){size+=chunk.length;if(size>25000000)throw new AdsError('Relatório grande demais. Reduza o período.');chunks.push(chunk);}let buffer=Buffer.concat(chunks);if(buffer[0]===31&&buffer[1]===139)buffer=gunzipSync(buffer,{maxOutputLength:50000000});return parse(buffer,{columns:true,bom:true,skip_empty_lines:true,max_record_size:1000000});
  }
- async function report(network,{start,end,key,additionalKeys=[],mode='CUSTOM_DIMENSION',progress=()=>{}}){
+ async function report(network,{start,end,key,additionalKeys=[],mode='CUSTOM_DIMENSION',progress=()=>{},restRecovery}){
   dateRange(start,end);if(!/^\d{1,20}$/.test(key)||!['CUSTOM_DIMENSION','CUSTOM_CRITERIA'].includes(mode))throw new AdsError('Chave UTM inválida.',{status:400});
   const date=d=>{const [year,month,day]=d.split('-').map(Number);return `<year>${year}</year><month>${month}</month><day>${day}</day>`;};
   if(additionalKeys.some(id=>!/^\d{1,20}$/.test(id))||(additionalKeys.length&&mode!=='CUSTOM_DIMENSION'))throw new AdsError('Chave UTM inválida.',{status:400});
@@ -84,12 +85,22 @@ export function createAdManager({env=process.env,fetcher=fetch,wait=ms=>new Prom
   progress('Processando relatório de receita…');
   for(let i=0;i<80;i++){
    const status=await soap(network,'ReportService','getReportJobStatus',`<reportJobId>${jid}</reportJobId>`);if(status==='COMPLETED'){
-    const downloadReport=async gzip=>download(await soap(network,'ReportService','getReportDownloadUrlWithOptions',`<reportJobId>${jid}</reportJobId><reportDownloadOptions><exportFormat>CSV_DUMP</exportFormat><includeReportProperties>false</includeReportProperties><includeTotalsRow>false</includeTotalsRow><useGzipCompression>${gzip}</useGzipCompression></reportDownloadOptions>`));
+    const url=await soap(network,'ReportService','getReportDownloadUrlWithOptions',`<reportJobId>${jid}</reportJobId><reportDownloadOptions><exportFormat>CSV_DUMP</exportFormat><includeReportProperties>false</includeReportProperties><includeTotalsRow>false</includeTotalsRow><useGzipCompression>false</useGzipCompression></reportDownloadOptions>`);
     let rows;
-    try{rows=await downloadReport(false);}catch(error){
-     if(!(error instanceof AdsError&&error.details.includes('GAM_STORAGE_FORBIDDEN')))throw error;
-     // Request a different export of the completed job without running the report again.
-     rows=await downloadReport(true);
+    try{rows=await download(url);}catch(error){
+     if(!restRecovery||mode!=='CUSTOM_CRITERIA'||!(error instanceof AdsError&&error.details.includes('GAM_STORAGE_FORBIDDEN')))throw error;
+     return restCampaignRevenue({network,start,end,key,wait,progress,...restRecovery,request:async(path,{method='GET',query,body}={})=>{
+      const endpoint=new URL('https://admanager.googleapis.com/v1/'+path);
+      if(query)endpoint.search=new URLSearchParams(query).toString();
+      const response=await fetcher(endpoint,{method,headers:{Authorization:'Bearer '+await access(),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),redirect:'error',signal:AbortSignal.timeout(60000)});
+      const data=await response.json().catch(()=>null);
+      if(!response.ok||!data){
+       const reason=(data?.error?.details||[]).map(item=>item.reason).find(value=>/^[A-Z0-9_]{1,60}$/.test(value||''));
+       const status=/^[A-Z_]{1,40}$/.test(data?.error?.status||'')?data.error.status:'';
+       throw new AdsError(`Download SOAP negado. A API REST do GAM retornou HTTP ${response.status}${reason||status?' · '+(reason||status):''}.`);
+      }
+      return data;
+     }});
     }
     return {rows,report_id:jid,mode,key};
    }if(status==='FAILED')throw new AdsError('O relatório do Ad Manager falhou.');await wait(3000);

@@ -49,6 +49,10 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
  const campaignDates=createCampaignDates(db,google);
  const deductions=createDeductionSettings(db);
  const warehouse=createROIWarehouse(db),googleAdsLink=createGoogleAdsLinks(db,google),campaignChanges=createCampaignChanges(db),campaignPricing=createCampaignPricing(db,campaignChanges);
+ const campaignRevenueRecovery=network=>({
+  resource:warehouse.meta('gam_campaign_report:'+network),
+  saveResource:resource=>warehouse.putMeta('gam_campaign_report:'+network,resource)
+ });
  const campaignUpdates=createCampaignUpdates(db,{warehouse,deductions:()=>deductions.read()});
  const automationDefaults={ads:autoSync,gam:autoSync,history:true,placements:false,placements_hourly:false,analysis:true,script:true};
  const accountActivity=createAccountActivity(db,{warehouse,catalog,google});
@@ -118,7 +122,7 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
    if(!network)throw new AdsError('Rede indisponível.');progress('Ad Manager: '+network.name);
    if(!keysCache.has(network.id))keysCache.set(network.id,await admanager.keys(network.id));const key=keysCache.get(network.id).find(k=>k.name==='utm_campaign');if(!key||key.reportableType==='OFF')throw new AdsError('utm_campaign não está habilitada nesta rede.');
    // A newly enabled custom dimension omits prior impressions. Legacy key-values remain available for CUSTOM_DIMENSION keys and preserve campaign history.
-   const report=await admanager.report(network.id,{start:task.start,end:task.end,key:key.id,mode:'CUSTOM_CRITERIA',progress:m=>progress(network.name+': '+m)});warehouse.saveSource('gam',task.source,task.start,task.end,revenueFacts(report,network).map(f=>({...f,report_mode:report.mode})));
+   const report=await admanager.report(network.id,{start:task.start,end:task.end,key:key.id,mode:'CUSTOM_CRITERIA',progress:m=>progress(network.name+': '+m),restRecovery:campaignRevenueRecovery(network.id)});warehouse.saveSource('gam',task.source,task.start,task.end,revenueFacts(report,network).map(f=>({...f,report_mode:report.mode})));
   }catch(e){warehouse.failSource('gam',task.source,task.start,task.end,e instanceof AdsError?e.message:'Não foi possível consultar a rede Ad Manager.');}}
   let fxError='';try{progress('Atualizando cotação diária…');warehouse.saveRates(await rates(scope.start,scope.end));}catch{fxError=fxWarning;}
   const result=warehouse.read(scope,rules,data);if(catalogError)result.warnings.push(catalogError);if(fxError)result.warnings.push(fxError);
@@ -133,7 +137,7 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
   if(task.kind.startsWith('ads-')&&!account||task.kind.startsWith('gam-')&&!network)throw new AdsError('Fonte não está mais disponível no catálogo.',{status:400});
   if(task.kind==='ads-roi'){try{const facts=await loadCosts(google,account,start,end);warehouse.saveSource('ads',account.id,start,end,facts);try{await campaignDates.capture(account,facts);}catch{/* Dates are independent from financial coverage. */}}catch(error){const message=adsCollectionError(error);warehouse.failSource('ads',account.id,start,end,message);throw new AdsError(message,{status:502});}return;}
   if(task.kind==='ads-placements'){try{await placements.importAccount(account,start,end);}catch(error){throw new AdsError(adsCollectionError(error),{status:502});}return;}
-  if(task.kind==='gam-roi'){try{const key=(await admanager.keys(network.id)).find(k=>k.name==='utm_campaign'&&k.reportableType!=='OFF');if(!key)throw new AdsError('utm_campaign não está habilitada nesta rede.',{status:422});const report=await admanager.report(network.id,{start,end,key:key.id,mode:'CUSTOM_CRITERIA'});warehouse.saveSource('gam',network.id,start,end,revenueFacts(report,network).map(f=>({...f,report_mode:report.mode})));}catch(error){const message=error instanceof AdsError?error.message:'Não foi possível consultar a rede Ad Manager.';warehouse.failSource('gam',network.id,start,end,message);throw new AdsError(message,{status:502});}return;}
+  if(task.kind==='gam-roi'){try{const key=(await admanager.keys(network.id)).find(k=>k.name==='utm_campaign'&&k.reportableType!=='OFF');if(!key)throw new AdsError('utm_campaign não está habilitada nesta rede.',{status:422});const report=await admanager.report(network.id,{start,end,key:key.id,mode:'CUSTOM_CRITERIA',restRecovery:campaignRevenueRecovery(network.id)});warehouse.saveSource('gam',network.id,start,end,revenueFacts(report,network).map(f=>({...f,report_mode:report.mode})));}catch(error){const message=error instanceof AdsError?error.message:'Não foi possível consultar a rede Ad Manager.';warehouse.failSource('gam',network.id,start,end,message);throw new AdsError(message,{status:502});}return;}
   if(task.kind==='gam-placements')return placements.importNetwork(network,start,end);
   if(task.kind==='gam-push')return push.importNetwork(network,start,end);
   if(task.kind==='gam-whatsapp')return whatsapp.importNetwork(network,start,end);

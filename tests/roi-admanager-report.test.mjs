@@ -4,7 +4,6 @@ import {generateKeyPairSync} from 'node:crypto';
 import {mkdtemp,writeFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve,sep} from 'node:path';
-import {gzipSync} from 'node:zlib';
 import {createAdManager} from '../apps/roi/admanager.mjs';
 
 test('GAM custom dimension requests follow the SOAP schema order through report download',async()=>{
@@ -13,7 +12,7 @@ test('GAM custom dimension requests follow the SOAP schema order through report 
  await writeFile(file,JSON.stringify({type:'service_account',client_email:'test@example.iam.gserviceaccount.com',
   private_key:privateKey.export({type:'pkcs8',format:'pem'}),token_uri:'https://oauth2.googleapis.com/token'}));
  let downloadStatus=200;
- let compressedAvailable=false, jobs=0;
+ let jobs=0;
  const csv='Dimension.DATE,Dimension.DOMAIN\n2026-11-17,example.com\n';
  const fetcher=async(url,options)=>{
   if(String(url)==='https://oauth2.googleapis.com/token')return Response.json({access_token:'mock',expires_in:3600});
@@ -21,17 +20,28 @@ test('GAM custom dimension requests follow the SOAP schema order through report 
    if(downloadStatus===403)return new Response('<Error><Code>AccessDenied</Code><Details>Request has expired. Private URL parameters here.</Details></Error>',{status:403});
    return new Response(csv);
   }
-  if(String(url)==='https://storage.googleapis.com/roi-test/compressed')return new Response(gzipSync(csv));
+  const prefix='https://admanager.googleapis.com/v1/networks/1234/reports';
+  if(String(url)===prefix){
+   assert.deepEqual(JSON.parse(options.body).reportDefinition.dimensions,['DATE','TOP_PRIVATE_DOMAIN','KEY_VALUES_NAME']);
+   return Response.json({name:'networks/1234/reports/44'});
+  }
+  if(String(url)===prefix+'/44:run')return Response.json({done:true,response:{reportResult:'networks/1234/reports/44/results/1'}});
+  if(String(url)===prefix+'/44/results/1:fetchRows?pageSize=10000')return Response.json({rows:[{
+   dimensionValues:[{intValue:'20261117'},{stringValue:'example.com'},{stringValue:'utm_campaign=123'}],
+   metricValueGroups:[{primaryValues:['100','3000000','10','30000000','300000','200','400'].map(intValue=>({intValue}))}]
+  }]});
   const method=options.headers.SOAPAction;
   let value;
   if(method==='runReportJob'){
    jobs++;
    const xml=options.body;
-   assert.match(xml,/<customDimensionKeyIds>1<\/customDimensionKeyIds><customDimensionKeyIds>2<\/customDimensionKeyIds><startDate>/);
-   assert.ok(xml.indexOf('<customDimensionKeyIds>')<xml.indexOf('<dateRangeType>'));
+   if(xml.includes('<dimensions>CUSTOM_DIMENSION</dimensions>')){
+    assert.match(xml,/<customDimensionKeyIds>1<\/customDimensionKeyIds><customDimensionKeyIds>2<\/customDimensionKeyIds><startDate>/);
+    assert.ok(xml.indexOf('<customDimensionKeyIds>')<xml.indexOf('<dateRangeType>'));
+   }
    value='<id>55</id>';
   }else if(method==='getReportJobStatus')value='COMPLETED';
-  else if(method==='getReportDownloadUrlWithOptions')value='https://storage.googleapis.com/roi-test/'+(compressedAvailable&&options.body.includes('<useGzipCompression>true')?'compressed':'report');
+  else if(method==='getReportDownloadUrlWithOptions')value='https://storage.googleapis.com/roi-test/report';
   else throw Error('Unexpected SOAP request');
   return new Response(`<Envelope><Body><${method}Response><rval>${value}</rval></${method}Response></Body></Envelope>`);
  };
@@ -44,9 +54,11 @@ test('GAM custom dimension requests follow the SOAP schema order through report 
   await assert.rejects(client.report('1234',{start:'2026-11-17',end:'2026-11-17',key:'1',additionalKeys:['2']}),{
    message:'Falha ao baixar relatório do Ad Manager (HTTP 403 em storage.googleapis.com · AccessDenied · link expirado).'
   });
-  compressedAvailable=true;
-  const recovered=await client.report('1234',{start:'2026-11-17',end:'2026-11-17',key:'1',additionalKeys:['2']});
-  assert.deepEqual(recovered,report);
+  let resource;
+  const recovered=await client.report('1234',{start:'2026-11-17',end:'2026-11-17',key:'1',mode:'CUSTOM_CRITERIA',restRecovery:{saveResource:value=>{resource=value;}}});
+  assert.equal(resource,'networks/1234/reports/44');
+  assert.equal(recovered.rows[0]['Dimension.CUSTOM_CRITERIA'],'utm_campaign=123');
+  assert.equal(recovered.rows[0]['Column.AD_EXCHANGE_LINE_ITEM_LEVEL_REVENUE'],'3000000');
   assert.equal(jobs,3);
  }finally{
   assert.ok(resolve(directory).startsWith(resolve(tmpdir())+sep));
