@@ -1,3 +1,4 @@
+import {createGamRecovery} from './gam-recovery.mjs';
 import {createManualImports} from './manual-imports.mjs';
 import {createCampaignHealth} from './health.mjs';
 import {createAccountActivity} from './account-activity.mjs';
@@ -135,7 +136,7 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
   db.prepare("UPDATE roi_runs SET status='done',result=?,progress='Concluído',finished=? WHERE id=?").run(JSON.stringify(stored),new Date().toISOString(),run);warehouse.putMeta('last_collection',{at:new Date().toISOString(),run,complete:result.data_coverage.complete,stale:result.data_coverage.stale_days>0});return {complete:result.data_coverage.complete&&!result.data_coverage.stale_days&&!fxError&&!catalogError};
  }
  const placements=createPlacements(db,{google,admanager,catalog,settings:()=>defaults(warehouse.meta('catalog')||{accounts:[],networks:[]}),warehouse,loadRates:rates,autoSync:()=>automations().placements,hourlySync:()=>automations().placements_hourly,historicalRange:()=>{const sync=warehouse.meta('auto_sync')||{};return automations().history&&!sync.running&&sync.last_deep_day===today()?{start:shiftDay(today(),-6),end:today()}:null;},hourlyCycle:()=>{const settings=automations();if(!settings.ads&&!settings.gam)return new Date(Math.floor(Date.now()/3600000)*3600000).toISOString();const sync=warehouse.meta('auto_sync')||{},slot=sync.last_regular_at||sync.last_attempt;if(sync.running||!slot||Date.now()-Date.parse(slot)>=3600000)return null;return slot;},isBusy:()=>active||Boolean(manualImports?.activeJobs()),baseline:({account,campaign,start,end})=>{const result=databaseReport({start,end,...defaults(warehouse.meta('catalog')||{accounts:[],networks:[]})}).result,rows=result.rows.filter(r=>r.account===account&&r.campaign===campaign);return {cost:rows.length&&rows.every(r=>r.cost!=null)?rows.reduce((s,r)=>s+r.cost,0):null,revenue:result.data_coverage.complete&&!result.data_coverage.stale_days&&rows.length&&rows.every(r=>r.revenue!=null&&!r.ambiguous)?rows.reduce((s,r)=>s+(r.gross_revenue??r.revenue),0):null,deductions:deductions.read(),deduction_days:rows.flatMap(r=>r.deduction_days||[])};}});
- manualImports=createManualImports(db,{catalog:()=>warehouse.meta('catalog')||{accounts:[],networks:[]},isBusy:()=>active||placements.activeJobs()>0||push.activeJobs()>0||whatsapp.activeJobs()>0,execute:async task=>{
+ async function executeImport(task){
   const data=warehouse.meta('catalog')||{accounts:[],networks:[]},account=data.accounts.find(a=>a.id===task.source),network=data.networks.find(n=>n.id===task.source),{start,end}=task;
   if(task.kind==='fx'){try{warehouse.saveRates(await rates(start,end));}catch{throw new AdsError(fxWarning,{status:502});}return;}
   if(task.kind.startsWith('ads-')&&!account||task.kind.startsWith('gam-')&&!network)throw new AdsError('Fonte não está mais disponível no catálogo.',{status:400});
@@ -146,7 +147,21 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
   if(task.kind==='gam-push')return push.importNetwork(network,start,end);
   if(task.kind==='gam-whatsapp')return whatsapp.importNetwork(network,start,end);
   throw new AdsError('Tipo de importação inválido.',{status:400});
- }});
+ }
+ manualImports=createManualImports(db,{catalog:()=>warehouse.meta('catalog')||{accounts:[],networks:[]},isBusy:()=>active||placements.activeJobs()>0||push.activeJobs()>0||whatsapp.activeJobs()>0,execute:executeImport});
+ const recovery=createGamRecovery(db);
+ let recoveryTimer;
+ async function recoverPending(){
+  if(active||manualImports.activeJobs()||placements.activeJobs())return;
+  const settings=automations(),selected=defaults(warehouse.meta('catalog')||{accounts:[],networks:[]});
+  const task=recovery.claim({networks:selected.networks,roi:settings.gam,placements:settings.placements_hourly,day:today()});
+  if(!task)return;
+  active=true;
+  try{await executeImport({...task,start:task.day,end:task.day});}
+  catch{/* The importer records the reason on the source day. */}
+  finally{active=false;}
+ }
+
  const health=createCampaignHealth(storage,{context:()=>({catalog:warehouse.meta('catalog')||{accounts:[],networks:[]},scope:defaults(warehouse.meta('catalog')||{accounts:[],networks:[]}),revision:warehouse.revision()}),report:scope=>databaseReport(scope).result,changes:campaignChanges.list});
  const analysis=createCampaignAnalysis(storage,{catalog,scope:()=>defaults(warehouse.meta('catalog')||{accounts:[],networks:[]}),report:scope=>databaseReport(scope).result,changes:campaignChanges.list,autoEnabled:()=>automations().analysis,isBusy:()=>active,...(generateAnalysis?{generate:generateAnalysis}:{})});
  const scheduler=createROIScheduler({enabled:()=>{const {ads,gam}=automations();return ads||gam;},reviewHistory:()=>automations().history,read:()=>warehouse.meta('auto_sync'),write:value=>warehouse.putMeta('auto_sync',value),isBusy:()=>active||Boolean(manualImports?.activeJobs())||placements.activeJobs()>0,day:today,run:async range=>{
@@ -383,5 +398,5 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
   const rows=await google.search(a.id,"SELECT campaign.id, campaign.name, campaign.advertising_channel_type, campaign.status FROM campaign WHERE campaign.status != 'REMOVED'",a.mcc);
   return rows.map(r=>({id:String(r.campaign.id),name:r.campaign.name,type:r.campaign.advertisingChannelType,status:r.campaign.status}));
  };
- api.activeJobs=()=>(active?1:0)+budgets.activeJobs()+cpas.activeJobs()+analysis.activeJobs()+health.activeJobs()+placements.activeJobs()+push.activeJobs()+whatsapp.activeJobs()+manualImports.activeJobs();api.startAuto=()=>{scheduler.start();analysis.start();placements.start();};api.stopAuto=()=>{manualImports.stop();scheduler.stop();analysis.stop();health.stop();placements.stop();};api.automaticTick=()=>scheduler.tick();return api;
+ api.activeJobs=()=>(active?1:0)+budgets.activeJobs()+cpas.activeJobs()+analysis.activeJobs()+health.activeJobs()+placements.activeJobs()+push.activeJobs()+whatsapp.activeJobs()+manualImports.activeJobs();api.startAuto=()=>{scheduler.start();analysis.start();placements.start();if(!recoveryTimer){recoveryTimer=setInterval(()=>void recoverPending().catch(()=>{}),60000);recoveryTimer.unref?.();}};api.stopAuto=()=>{clearInterval(recoveryTimer);recoveryTimer=null;manualImports.stop();scheduler.stop();analysis.stop();health.stop();placements.stop();};api.automaticTick=()=>scheduler.tick();return api;
 }

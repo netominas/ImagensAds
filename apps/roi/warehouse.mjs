@@ -1,3 +1,4 @@
+import {gamFailureDates} from './gam-recovery.mjs';
 import {dateRange} from './admanager.mjs';
 import {reconcile} from './model.mjs';
 import {AdsError} from '../google-ads/client.mjs';
@@ -84,7 +85,8 @@ export function createROIWarehouse(db,{now=()=>new Date().toISOString()}={}){
    missingBySource.set(kind+':'+source,days.filter(day=>!records.some(r=>r.day===day&&r.collected_at)));
    const name=metadata?.name||source;sources.push({kind,id:source,name,currency:metadata?.currency,ok:!missingDays,stale:failed.length>0,missing_days:missingDays,collected_at:latest.at(-1)||null});
    
-   if(failed.length)warnings.push(`${kind==='ads'?'Google Ads':'Ad Manager'} · ${name}: a última coleta falhou. Dados válidos já armazenados foram preservados. ${failed[0].error}`);
+   if(kind==='gam'&&failed.length)warnings.push('Ad Manager · '+name+' · '+gamFailureDates(failed));
+   else if(failed.length)warnings.push(`${kind==='ads'?'Google Ads':'Ad Manager'} · ${name}: a última coleta falhou. Dados válidos já armazenados foram preservados. ${failed[0].error}`);
    target.push(...db.prepare('SELECT data FROM roi_daily_facts WHERE kind=? AND source=? AND day BETWEEN ? AND ? ORDER BY day,ordinal').all(storedKind,source,scope.start,scope.end).map(r=>JSON.parse(r.data)));
   }
   const rates=readRates(scope.start,scope.end);
