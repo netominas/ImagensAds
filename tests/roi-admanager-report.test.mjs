@@ -30,7 +30,8 @@ test('GAM custom dimension requests follow the SOAP schema order through report 
   if(String(url)==='https://admanager.googleapis.com/v1/'+operation)return Response.json({done:true,response:{reportResult:'networks/1234/reports/44/results/1'}});
   if(String(url)===prefix+'/44/results/1:fetchRows?pageSize=10000')return Response.json({rows:[{
    dimensionValues:[{intValue:'20261117'},{stringValue:'example.com'},{stringValue:'utm_campaign=123'}],
-   metricValueGroups:[{primaryValues:['100','3000000','10','30000000','300000','200','400'].map(intValue=>({intValue}))}]
+   metricValueGroups:[{primaryValues:[{intValue:'100'},{doubleValue:3.01},{intValue:'10'},
+    {doubleValue:30.1},{doubleValue:0.301},{intValue:'200'},{intValue:'400'}]}]
   }]});
   const method=options.headers.SOAPAction;
   let value;
@@ -60,7 +61,8 @@ test('GAM custom dimension requests follow the SOAP schema order through report 
   const recovered=await client.report('1234',{start:'2026-11-17',end:'2026-11-17',key:'1',mode:'CUSTOM_CRITERIA',restRecovery:{saveResource:value=>{resource=value;}}});
   assert.equal(resource,'networks/1234/reports/44');
   assert.equal(recovered.rows[0]['Dimension.CUSTOM_CRITERIA'],'utm_campaign=123');
-  assert.equal(recovered.rows[0]['Column.AD_EXCHANGE_LINE_ITEM_LEVEL_REVENUE'],'3000000');
+  assert.equal(recovered.rows[0]['Column.AD_EXCHANGE_LINE_ITEM_LEVEL_REVENUE'],3010000);
+  assert.equal(recovered.rows[0]['Column.AD_EXCHANGE_COST_PER_CLICK'],301000);
   assert.equal(jobs,3);
  }finally{
   assert.ok(resolve(directory).startsWith(resolve(tmpdir())+sep));

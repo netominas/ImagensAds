@@ -10,6 +10,7 @@ const metrics={
  PROGRAMMATIC_RESPONSES_SERVED:'PROGRAMMATIC_RESPONSES_SERVED',
  PROGRAMMATIC_ELIGIBLE_AD_REQUESTS:'TOTAL_PROGRAMMATIC_ELIGIBLE_AD_REQUESTS'
 };
+const monetaryMetrics=new Set(['AD_EXCHANGE_REVENUE','AD_EXCHANGE_AVERAGE_ECPM','AD_EXCHANGE_CPC']);
 
 export async function restCampaignRevenue({request,wait,network,start,end,key,resource,saveResource,progress}){
  const list=`networks/${network}/reports`;
@@ -54,7 +55,14 @@ export async function restCampaignRevenue({request,wait,network,start,end,key,re
    const dayText=String(day?.stringValue??day?.intValue??'').replace(/^(\d{4})(\d{2})(\d{2})$/,'$1-$2-$3');
    const values=row.metricValueGroups?.[0]?.primaryValues;
    if(!/^\d{4}-\d{2}-\d{2}$/.test(dayText)||dayText<start||dayText>end||typeof domain?.stringValue!=='string'||values?.length!==Object.keys(metrics).length)throw new AdsError('O relatório interativo retornou dados fora do formato esperado.');
-   const fields=Object.values(metrics).map((column,index)=>['Column.'+column,values[index]?.intValue??values[index]?.doubleValue]);
+   const fields=Object.entries(metrics).map(([metric,column],index)=>{
+    const value=values[index];
+    // Interactive reports return money as decimal currency. The existing CSV adapter expects micros.
+    const amount=monetaryMetrics.has(metric)&&typeof value?.doubleValue==='number'
+     ? Math.round(value.doubleValue*1e6)
+     : value?.intValue??value?.doubleValue;
+    return ['Column.'+column,amount];
+   });
    if(fields.slice(0,2).some(([,value])=>value==null||!Number.isFinite(Number(value))))throw new AdsError('Receita ou impressões ausentes no relatório interativo do GAM.');
    rows.push({'Dimension.DATE':dayText,'Dimension.DOMAIN':domain.stringValue,'Dimension.CUSTOM_CRITERIA':utm,...Object.fromEntries(fields)});
   }
