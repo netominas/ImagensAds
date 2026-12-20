@@ -39,7 +39,7 @@ function adsCollectionError(error){
  }
  return 'Não foi possível consultar a conta Google Ads.';
 }
-export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClient({env}),admanager=createAdManager({env}),rates=dollarRates,loadCosts=costFacts,autoSync=env.ROI_AUTO_SYNC==='true',generateAnalysis}={}){
+export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClient({env}),admanager,rates=dollarRates,loadCosts=costFacts,autoSync=env.ROI_AUTO_SYNC==='true',generateAnalysis}={}){
  const db=storage.db;let active=false,catalogPending,networksPending,manualImports;
  db.exec('CREATE TABLE IF NOT EXISTS roi_script_tokens(account TEXT PRIMARY KEY, digest TEXT NOT NULL UNIQUE)');
  db.exec(`CREATE TABLE IF NOT EXISTS roi_runs (id TEXT PRIMARY KEY,status TEXT NOT NULL,start TEXT NOT NULL,end TEXT NOT NULL,config TEXT NOT NULL,result TEXT,progress TEXT NOT NULL,error TEXT,created TEXT NOT NULL,finished TEXT);
@@ -49,6 +49,10 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
  const campaignDates=createCampaignDates(db,google);
  const deductions=createDeductionSettings(db);
  const warehouse=createROIWarehouse(db),googleAdsLink=createGoogleAdsLinks(db,google),campaignChanges=createCampaignChanges(db),campaignPricing=createCampaignPricing(db,campaignChanges);
+ admanager??=createAdManager({env,reportStore:slot=>({
+  resource:warehouse.meta('gam_rest_report:'+slot),
+  saveResource:resource=>warehouse.putMeta('gam_rest_report:'+slot,resource)
+ })});
  const campaignRevenueRecovery=network=>({
   resource:warehouse.meta('gam_campaign_report:'+network),
   saveResource:resource=>warehouse.putMeta('gam_campaign_report:'+network,resource)

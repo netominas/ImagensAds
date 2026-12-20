@@ -1,6 +1,6 @@
 import {AdsError} from '../google-ads/client.mjs';
 
-const dimensions=['DATE','TOP_PRIVATE_DOMAIN','KEY_VALUES_NAME'];
+
 const metrics={
  AD_EXCHANGE_IMPRESSIONS:'AD_EXCHANGE_LINE_ITEM_LEVEL_IMPRESSIONS',
  AD_EXCHANGE_REVENUE:'AD_EXCHANGE_LINE_ITEM_LEVEL_REVENUE',
@@ -12,20 +12,23 @@ const metrics={
 };
 const monetaryMetrics=new Set(['AD_EXCHANGE_REVENUE','AD_EXCHANGE_AVERAGE_ECPM','AD_EXCHANGE_CPC']);
 
-export async function restCampaignRevenue({request,wait,network,start,end,key,resource,saveResource,progress}){
+export async function restCampaignRevenue({request,wait,network,start,end,key,mode='CUSTOM_CRITERIA',additionalKeys=[],criterionPrefix='utm_campaign=',resource,saveResource,progress}){
  const list=`networks/${network}/reports`;
  const reportPath=new RegExp(`^${list}/[0-9]+$`);
  const date=value=>{
   const [year,month,day]=value.split('-').map(Number);
   return {year,month,day};
  };
- const reportDefinition={dimensions,metrics:Object.keys(metrics),reportType:'HISTORICAL',
+ const keys=[key,...additionalKeys];
+ const custom=mode==='CUSTOM_DIMENSION';
+ const dimensions=['DATE','TOP_PRIVATE_DOMAIN',...(custom?keys.map((_,i)=>'CUSTOM_DIMENSION_'+i+'_VALUE'):['KEY_VALUES_NAME'])];
+ const reportDefinition={dimensions,...(custom?{customDimensionKeyIds:keys}:{}),metrics:Object.keys(metrics),reportType:'HISTORICAL',
   dateRange:{fixed:{startDate:date(start),endDate:date(end)}}};
  if(resource){
   if(!reportPath.test(resource))throw new AdsError('Identificador de relatório interativo inválido.');
   await request(resource,{method:'PATCH',query:{updateMask:'reportDefinition'},body:{name:resource,reportDefinition}});
  }else{
-  const created=await request(list,{method:'POST',body:{displayName:'AK Workspace ROI - Receita por campanha',visibility:'HIDDEN',reportDefinition}});
+  const created=await request(list,{method:'POST',body:{displayName:'AK Workspace ROI - Receita GAM',visibility:'HIDDEN',reportDefinition}});
   resource=created.name;
   if(!reportPath.test(resource))throw new AdsError('Relatório interativo sem identificador válido.');
   saveResource(resource);
@@ -50,8 +53,16 @@ export async function restCampaignRevenue({request,wait,network,start,end,key,re
   for(const row of page.rows||[]){
    const [day,domain,criterion]=row.dimensionValues||[];
    const utm=criterion?.stringValue;
-   if(typeof utm!=='string')throw new AdsError('O relatório interativo não retornou os valores de UTM esperados.');
-   if(!utm.startsWith('utm_campaign='))continue;
+   if(!custom&&typeof utm!=='string')throw new AdsError('O relatório interativo não retornou os valores de UTM esperados.');
+   if(!custom&&criterionPrefix&&!utm.startsWith(criterionPrefix))continue;
+   const targeting={};
+   if(custom){
+    for(const [i,id] of keys.entries()){
+     const cell=row.dimensionValues[i+2];
+     if(!cell)throw new AdsError('Dimensão personalizada ausente no relatório do GAM.');
+     targeting['Dimension.TOP_LEVEL_DIMENSION_KEY['+id+']_VALUE']=cell.stringValue??'';
+    }
+   }else targeting['Dimension.CUSTOM_CRITERIA']=utm;
    const dayText=String(day?.stringValue??day?.intValue??'').replace(/^(\d{4})(\d{2})(\d{2})$/,'$1-$2-$3');
    const values=row.metricValueGroups?.[0]?.primaryValues;
    if(!/^\d{4}-\d{2}-\d{2}$/.test(dayText)||dayText<start||dayText>end||typeof domain?.stringValue!=='string'||values?.length!==Object.keys(metrics).length)throw new AdsError('O relatório interativo retornou dados fora do formato esperado.');
@@ -64,9 +75,9 @@ export async function restCampaignRevenue({request,wait,network,start,end,key,re
     return ['Column.'+column,amount];
    });
    if(fields.slice(0,2).some(([,value])=>value==null||!Number.isFinite(Number(value))))throw new AdsError('Receita ou impressões ausentes no relatório interativo do GAM.');
-   rows.push({'Dimension.DATE':dayText,'Dimension.DOMAIN':domain.stringValue,'Dimension.CUSTOM_CRITERIA':utm,...Object.fromEntries(fields)});
+   rows.push({'Dimension.DATE':dayText,'Dimension.DOMAIN':domain.stringValue,...targeting,...Object.fromEntries(fields)});
   }
   pageToken=page.nextPageToken;
  }while(pageToken);
- return {rows,report_id:result,mode:'CUSTOM_CRITERIA',key};
+ return {rows,report_id:result,mode,key};
 }

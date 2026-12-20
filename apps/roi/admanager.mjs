@@ -37,7 +37,7 @@ export function dateRange(start,end){
  for(const d of [start,end])if(!/^\d{4}-\d{2}-\d{2}$/.test(d)||!Number.isFinite(Date.parse(d))||new Date(d).toISOString().slice(0,10)!==d)throw new AdsError('Datas inválidas.',{status:400});
  if(start>end||(Date.parse(end)-Date.parse(start))/86400000>92)throw new AdsError('Use um período de até 93 dias.',{status:400});
 }
-export function createAdManager({env=process.env,fetcher=fetch,wait=ms=>new Promise(r=>setTimeout(r,ms))}={}){
+export function createAdManager({env=process.env,reportStore,fetcher=fetch,wait=ms=>new Promise(r=>setTimeout(r,ms))}={}){
  const version=env.AD_MANAGER_API_VERSION||'v202608';if(!/^v\d{6}$/.test(version))throw Error('Versão do Ad Manager inválida.');
  const parser=new XMLParser({removeNSPrefix:true,parseTagValue:false,ignoreAttributes:true});let token,pending;
  async function access(){
@@ -51,6 +51,31 @@ export function createAdManager({env=process.env,fetcher=fetch,wait=ms=>new Prom
    if(!response.ok)throw new AdsError('Falha na autenticação do Ad Manager.');const data=await response.json();if(!data.access_token)throw new AdsError('Resposta de autenticação inválida.');token={value:data.access_token,until:Date.now()+Number(data.expires_in)*1000};return token.value;
   })();try{return await pending;}finally{pending=null;}
  }
+ async function request(path,{method='GET',query,body}={}){
+      const endpoint=new URL('https://admanager.googleapis.com/v1/'+path);
+      if(query)endpoint.search=new URLSearchParams(query).toString();
+      const response=await fetcher(endpoint,{method,headers:{Authorization:'Bearer '+await access(),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),redirect:'error',signal:AbortSignal.timeout(60000)});
+      const data=await response.json().catch(()=>null);
+      if(!response.ok||!data){
+       const reason=(data?.error?.details||[]).map(item=>item.reason).find(value=>/^[A-Z0-9_]{1,60}$/.test(value||''));
+       const status=/^[A-Z_]{1,40}$/.test(data?.error?.status||'')?data.error.status:'';
+       throw new AdsError(`A API REST do GAM retornou HTTP ${response.status}${reason||status?' · '+(reason||status):''}.`);
+      }
+      return data;
+     }
+ const queues=new Map();
+ async function list(path,field){
+  const rows=[],seen=new Set();
+  let pageToken;
+  do{
+   if(seen.has(pageToken))throw new AdsError('Paginação repetida no catálogo GAM.');
+   seen.add(pageToken);
+   const page=await request(path,{query:pageToken?{pageToken}:{}});
+   rows.push(...(page[field]||[]));
+   pageToken=page.nextPageToken;
+  }while(pageToken);
+  return rows;
+ }
  async function soap(network,service,method,body=''){
   if(network&&!/^\d{1,20}$/.test(network))throw new AdsError('Rede inválida.',{status:400});
   const ns='https://www.google.com/apis/ads/publisher/'+version;
@@ -62,6 +87,11 @@ export function createAdManager({env=process.env,fetcher=fetch,wait=ms=>new Prom
   if(!result||!Object.hasOwn(result,method+'Response'))throw new AdsError('Resposta Ad Manager incompleta.');return result[method+'Response'].rval;
  }
  async function keys(network){
+  if(reportStore){
+   if(!/^\d{1,20}$/.test(network))throw new AdsError('Rede inválida.');
+   const rows=await list('networks/'+network+'/customTargetingKeys','customTargetingKeys');
+   return rows.filter(k=>k.status==='ACTIVE').map(k=>({id:k.name.split('/').pop(),name:k.adTagName,displayName:k.displayName||k.adTagName,type:k.type,reportableType:k.reportableType}));
+  }
   const result=[];for(let offset=0;offset<10000;offset+=500){const page=await soap(network,'CustomTargetingService','getCustomTargetingKeysByStatement',`<filterStatement><query>WHERE status = 'ACTIVE' LIMIT 500 OFFSET ${offset}</query></filterStatement>`);const rows=array(page?.results);result.push(...rows.map(k=>({id:String(k.id),name:k.name,displayName:k.displayName||k.name,reportableType:k.reportableType,type:k.type})));if(rows.length<500)break;}return result;
  }
  async function download(url){
@@ -79,6 +109,14 @@ export function createAdManager({env=process.env,fetcher=fetch,wait=ms=>new Prom
   dateRange(start,end);if(!/^\d{1,20}$/.test(key)||!['CUSTOM_DIMENSION','CUSTOM_CRITERIA'].includes(mode))throw new AdsError('Chave UTM inválida.',{status:400});
   const date=d=>{const [year,month,day]=d.split('-').map(Number);return `<year>${year}</year><month>${month}</month><day>${day}</day>`;};
   if(additionalKeys.some(id=>!/^\d{1,20}$/.test(id))||(additionalKeys.length&&mode!=='CUSTOM_DIMENSION'))throw new AdsError('Chave UTM inválida.',{status:400});
+  if(reportStore){
+   if(!/^\d{1,20}$/.test(network))throw new AdsError('Rede inválida.');
+   const slot=[network,mode,key,...additionalKeys].join(':');
+   const run=(queues.get(slot)||Promise.resolve()).catch(()=>{}).then(()=>
+    restCampaignRevenue({network,start,end,key,mode,additionalKeys,criterionPrefix:null,wait,progress,request,...reportStore(slot)}));
+   queues.set(slot,run);
+   try{return await run;}finally{if(queues.get(slot)===run)queues.delete(slot);}
+  }
   const customDimensions=mode==='CUSTOM_DIMENSION'?[key,...additionalKeys].map(id=>'<customDimensionKeyIds>'+id+'</customDimensionKeyIds>').join(''):'';
   const query=`<dimensions>DATE</dimensions><dimensions>DOMAIN</dimensions><dimensions>${mode}</dimensions><columns>AD_EXCHANGE_LINE_ITEM_LEVEL_IMPRESSIONS</columns><columns>AD_EXCHANGE_LINE_ITEM_LEVEL_REVENUE</columns><columns>AD_EXCHANGE_LINE_ITEM_LEVEL_CLICKS</columns><columns>AD_EXCHANGE_LINE_ITEM_LEVEL_AVERAGE_ECPM</columns><columns>AD_EXCHANGE_COST_PER_CLICK</columns><columns>PROGRAMMATIC_RESPONSES_SERVED</columns><columns>TOTAL_PROGRAMMATIC_ELIGIBLE_AD_REQUESTS</columns>${customDimensions}<startDate>${date(start)}</startDate><endDate>${date(end)}</endDate><dateRangeType>CUSTOM_DATE</dateRangeType>`;
   const job=await soap(network,'ReportService','runReportJob',`<reportJob><reportQuery>${query}</reportQuery></reportJob>`);const jid=String(job.id);if(!/^\d+$/.test(jid))throw new AdsError('Relatório sem identificador.');
@@ -89,18 +127,7 @@ export function createAdManager({env=process.env,fetcher=fetch,wait=ms=>new Prom
     let rows;
     try{rows=await download(url);}catch(error){
      if(!restRecovery||mode!=='CUSTOM_CRITERIA'||!(error instanceof AdsError&&error.details.includes('GAM_STORAGE_FORBIDDEN')))throw error;
-     return restCampaignRevenue({network,start,end,key,wait,progress,...restRecovery,request:async(path,{method='GET',query,body}={})=>{
-      const endpoint=new URL('https://admanager.googleapis.com/v1/'+path);
-      if(query)endpoint.search=new URLSearchParams(query).toString();
-      const response=await fetcher(endpoint,{method,headers:{Authorization:'Bearer '+await access(),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),redirect:'error',signal:AbortSignal.timeout(60000)});
-      const data=await response.json().catch(()=>null);
-      if(!response.ok||!data){
-       const reason=(data?.error?.details||[]).map(item=>item.reason).find(value=>/^[A-Z0-9_]{1,60}$/.test(value||''));
-       const status=/^[A-Z_]{1,40}$/.test(data?.error?.status||'')?data.error.status:'';
-       throw new AdsError(`Download SOAP negado. A API REST do GAM retornou HTTP ${response.status}${reason||status?' · '+(reason||status):''}.`);
-      }
-      return data;
-     }});
+     return restCampaignRevenue({network,start,end,key,wait,progress,...restRecovery,request:request});
     }
     return {rows,report_id:jid,mode,key};
    }if(status==='FAILED')throw new AdsError('O relatório do Ad Manager falhou.');await wait(3000);
@@ -125,5 +152,5 @@ export function createAdManager({env=process.env,fetcher=fetch,wait=ms=>new Prom
   for(const row of rows.rows||[]){const values=row.dimensionValues||[],id=String(values[0]?.stringValue??values[0]?.intValue??'');if(id&&id!=='0'&&id!=='(not applicable)'&&/^[\d-]+$/.test(id))profiles.set(id,{id,name:String(values[1]?.stringValue||''),status:'REPORT_LAST_30_DAYS'});}
   return [...profiles.values()];
  }
- return {soap,keys,report,paymentProfiles,async networks(){return array(await soap('','NetworkService','getAllNetworks')).map(n=>({id:String(n.networkCode),name:n.displayName,currency:n.currencyCode,timezone:n.timeZone}));}};
+ return {soap,keys,report,paymentProfiles,async networks(){if(reportStore)return (await list('networks','networks')).map(n=>({id:n.networkCode,name:n.displayName,currency:n.currencyCode,timezone:n.timeZone}));return array(await soap('','NetworkService','getAllNetworks')).map(n=>({id:String(n.networkCode),name:n.displayName,currency:n.currencyCode,timezone:n.timeZone}));}};
 }
