@@ -191,6 +191,16 @@ button.campaign-cpa-value,button.campaign-cpa-indicator{cursor:pointer}button.ca
   .controls .date-controls{min-width:0;grid-template-columns:repeat(2,minmax(0,1fr))}
   .controls select,.controls input,.controls>.button{min-width:0;min-height:44px;font-size:16px}
   .controls>.button{font-size:14px}
+  .controls.campaign-controls{
+    grid-template-columns:minmax(64px,1fr) minmax(170px,1.7fr) 36px;
+    gap:4px;padding:6px;overflow-x:auto
+  }
+  .controls.campaign-controls>label:first-child,.controls.campaign-controls .date-controls,.controls.campaign-controls>.button{grid-column:auto}
+  .controls.campaign-controls .date-controls{gap:4px}
+  .controls.campaign-controls label>span{margin-bottom:2px}
+  .controls.campaign-controls input,.controls.campaign-controls select{height:36px;min-height:36px;padding:2px;font-size:12px}
+  .controls.campaign-controls>.button{height:36px;min-height:36px;padding:0;font-size:18px}
+  .campaign-controls #sync-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
   .metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
   .metric{min-width:0;padding:12px}
   .metric strong{font-size:clamp(17px,5vw,24px);overflow-wrap:anywhere}
