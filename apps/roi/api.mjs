@@ -229,7 +229,7 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
    const recent=url.searchParams.get('recent');if(recent!==null&&recent!=='7')throw new AdsError('Período inválido.',{status:400});const end=today();return authJSON({items:recent?campaignChanges.recent(account,campaign,shiftDay(end,-6),end):campaignChanges.list(account,campaign),types:changeTypes});
   }
   if(path==='/google-ads-link'){
-   const account=url.searchParams.get('account'),campaign=url.searchParams.get('campaign');if(!canCampaign(user,account,campaign))return denied();const selected=(await catalog()).accounts.find(a=>a.id===account);if(!selected)return denied();return new Response(null,{status:303,headers:{Location:await googleAdsLink(selected,campaign),'Cache-Control':'private, no-store','Vary':'Cookie'}});
+   const account=url.searchParams.get('account'),campaign=url.searchParams.get('campaign');if(!canCampaign(user,account,campaign))return denied();const selected=(await catalog()).accounts.find(a=>a.id===account);if(!selected)return denied();return googleAdsDestination(url,await googleAdsLink(selected,campaign));
   }
   return denied();
  }
@@ -281,7 +281,7 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
     if(path==='/placements'||path==='/adgroup-revenue')return authJSON(await placements.read(Object.fromEntries(['account','campaign','start','end','adgroup'].map(k=>[k,url.searchParams.get(k)])),{groupsOnly:path==='/adgroup-revenue'}));
     if(path==='/campaign-analysis')return authJSON(await analysis.list(url.searchParams.get('account'),url.searchParams.get('campaign')));
     if(path==='/payments')return authJSON(await payments.list());
-    if(path==='/google-ads-link'){const account=url.searchParams.get('account'),campaign=url.searchParams.get('campaign');if(!/^\d{10}$/.test(account||'')||!/^\d{1,20}$/.test(campaign||''))throw new AdsError('Conta ou campanha inválida.',{status:400});const data=await catalog(),selected=data.accounts.find(a=>a.id===account);if(!selected)throw new AdsError('Esta conta não está disponível para o painel.',{status:403});return new Response(null,{status:303,headers:{Location:await googleAdsLink(selected,campaign),'Cache-Control':'private, no-store','Vary':'Cookie'}});}
+    if(path==='/google-ads-link'){const account=url.searchParams.get('account'),campaign=url.searchParams.get('campaign');if(!/^\d{10}$/.test(account||'')||!/^\d{1,20}$/.test(campaign||''))throw new AdsError('Conta ou campanha inválida.',{status:400});const data=await catalog(),selected=data.accounts.find(a=>a.id===account);if(!selected)throw new AdsError('Esta conta não está disponível para o painel.',{status:403});return googleAdsDestination(url,await googleAdsLink(selected,campaign));}
     if(path==='/campaign-changes'){const account=url.searchParams.get('account'),campaign=url.searchParams.get('campaign');campaignChanges.scope(account,campaign);if(!(await catalog()).accounts.some(a=>a.id===account))throw new AdsError('Conta indisponível para este painel.',{status:403});const recent=url.searchParams.get('recent');if(recent!==null&&recent!=='7')throw new AdsError('Período de alterações inválido.',{status:400});const end=today();return authJSON({items:recent?campaignChanges.recent(account,campaign,shiftDay(end,-6),end):campaignChanges.list(account,campaign),types:changeTypes,...(recent?{start:shiftDay(end,-6),end}: {})});}
     if(path==='/campaign-pricing'){const account=url.searchParams.get('account'),campaign=url.searchParams.get('campaign');campaignChanges.scope(account,campaign);if(!(await catalog()).accounts.some(a=>a.id===account))throw new AdsError('Conta indisponível para este painel.',{status:403});return authJSON(campaignPricing.read(account,campaign));}
     if(path==='/campaign-updates'){const account=url.searchParams.get('account'),campaign=url.searchParams.get('campaign');if(!(warehouse.meta('catalog')?.accounts||[]).some(a=>a.id===account))throw new AdsError('Conta indisponível para este painel.',{status:403});return authJSON(campaignUpdates.read({account,campaign,site:url.searchParams.get('site')||'',...Object.fromEntries(['day','start','end'].filter(k=>url.searchParams.has(k)).map(k=>[k,url.searchParams.get(k)]))}));}
@@ -399,4 +399,9 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
   return rows.map(r=>({id:String(r.campaign.id),name:r.campaign.name,type:r.campaign.advertisingChannelType,status:r.campaign.status}));
  };
  api.activeJobs=()=>(active?1:0)+budgets.activeJobs()+cpas.activeJobs()+analysis.activeJobs()+health.activeJobs()+placements.activeJobs()+push.activeJobs()+whatsapp.activeJobs()+manualImports.activeJobs();api.startAuto=()=>{scheduler.start();analysis.start();placements.start();if(!recoveryTimer){recoveryTimer=setInterval(()=>void recoverPending().catch(()=>{}),60000);recoveryTimer.unref?.();}};api.stopAuto=()=>{clearInterval(recoveryTimer);recoveryTimer=null;manualImports.stop();scheduler.stop();analysis.stop();health.stop();placements.stop();};api.automaticTick=()=>scheduler.tick();return api;
+}
+
+function googleAdsDestination(requestURL, destination){
+ if(requestURL.searchParams.get('format')==='json')return authJSON({url:destination});
+ return new Response(null,{status:303,headers:{Location:destination,'Cache-Control':'private, no-store',Vary:'Cookie'}});
 }

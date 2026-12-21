@@ -317,8 +317,8 @@ function googleAdsID(row,{showType=false}={}){
  if(!/^\d{10}$/.test(row.account||'')||!/^\d{1,20}$/.test(row.campaign||'')){
   return showType?'<span class="campaign-type"'+typeAttributes+'>'+label+'</span>':label;
  }
- const path='/apps/roi/api/google-ads-link?'+new URLSearchParams({account:row.account,campaign:row.campaign});
- return '<a class="campaign-ads-link'+(showType?' campaign-type':'')+'"'+typeAttributes+' href="'+esc(path)+'" target="_blank" rel="noopener noreferrer" title="Abrir esta campanha no Google Ads" aria-label="Abrir campanha '+esc(row.campaign)+' no Google Ads">'+label+'</a>';
+ const path='/google-ads-link?'+new URLSearchParams({account:row.account,campaign:row.campaign,format:'json'});
+ return '<button type="button" class="campaign-ads-link'+(showType?' campaign-type':'')+'"'+typeAttributes+' data-ads-destination="'+esc(path)+'" title="Abrir esta campanha no Google Ads" aria-label="Abrir campanha '+esc(row.campaign)+' no Google Ads">'+label+'</button>';
 }
 function finalURLTargets(row){return [...new Set(Array.isArray(row.final_urls)?row.final_urls:[])].flatMap(value=>{try{const u=new URL(value);return ['http:','https:'].includes(u.protocol)&&!u.username&&!u.password?[u]:[];}catch{return [];}});}
 function finalURLCell(row,showLabel=false){
@@ -494,3 +494,26 @@ if(readOnly)$('sync').textContent='↻ Recarregar relatório';
 $('roi-logout').onclick=async()=>{try{await apiLogout();}catch(e){state.messages=[e.message];notices();}};
 async function apiLogout(){const response=await secureFetch('/api/logout',{method:'POST'});if(!response.ok)throw Error('Não foi possível sair.');localStorage.setItem('adstudio-logout',String(Date.now()));location.replace('/login');}
 init();
+
+const adsDialog=$('external-ads-dialog');
+let adsRequest=0;
+document.addEventListener('click',async event=>{
+ const button=event.target.closest('[data-ads-destination]');
+ if(!button)return;
+ const version=++adsRequest,link=$('external-ads-link'),status=$('external-ads-status');
+ link.hidden=true;
+ link.removeAttribute('href');
+ status.textContent='Carregando link da campanha…';
+ adsDialog.showModal();
+ try{
+  const result=await api(button.dataset.adsDestination);
+  if(version!==adsRequest||!adsDialog.open)return;
+  const destination=new URL(result.url);
+  if(destination.origin!=='https://ads.google.com')throw Error('Destino do Google Ads inválido.');
+  link.href=destination.href;
+  link.hidden=false;
+  status.textContent='';
+  link.focus();
+ }catch(error){if(version===adsRequest)status.textContent=error.message;}
+});
+$('external-ads-link').addEventListener('click',()=>adsDialog.close());
