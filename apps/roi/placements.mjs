@@ -8,11 +8,14 @@ import {daysBetween,shiftDay} from './warehouse.mjs';
 import {today} from './fx.mjs';
 import {placementKey,contentFacts,placementReport,adgroupRevenueReport} from './placement-model.mjs';
 
+import {createPlacementExclusions,displayTargets} from './placement-exclusions.mjs';
+
 const saoPauloHour = new Intl.DateTimeFormat('sv-SE',{
  timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',hourCycle:'h23'
 });
 
 export function createPlacements(db,{google,admanager,catalog,settings,warehouse,baseline,loadRates,autoSync=false,hourlySync=false,hourlyCycle,historicalRange=()=>null,isBusy=()=>false,clock=()=>Date.now()}={}){
+ const exclusions=createPlacementExclusions(db,google);
  const isAutoEnabled=()=>typeof autoSync==="function"?autoSync():autoSync;
  const hourlyEnabled=()=>typeof hourlySync==='function'?hourlySync():hourlySync;
  const cycleSlot=()=>hourlyCycle?hourlyCycle():new Date(Math.floor(clock()/3600000)*3600000).toISOString();
@@ -60,12 +63,12 @@ export function createPlacements(db,{google,admanager,catalog,settings,warehouse
  }
  async function read(body,{reader=false,groupsOnly=false}={}){
   if(body.adgroup!=null&&!/^(unknown|[0-9]{1,20})$/.test(body.adgroup))throw new AdsError('Grupo inválido.',{status:400});
-  const {account: a,networks}=await validate(body),{account,campaign,start,end}=body,count=daysBetween(start,end).length,ads=[],revenues=[],totals=[],sources=[],times=[];let complete=!!networks.length,stale=false;
+  const {account: a,networks}=await validate(body),{account,campaign,start,end}=body,count=daysBetween(start,end).length,ads=[],revenues=[],totals=[],sources=[],times=[],adsDays=[];let complete=!!networks.length,stale=false;
   for(const [kind,id,label] of [['ads',source(account,campaign),'Google Ads'],...networks.map(n=>['gam',n.id,'Ad Manager · '+n.name])]){
    const records=stored(kind,id,start,end),has=records.filter(r=>r.data).length,failed=records.some(r=>r.error);complete=complete&&has===count;stale=stale||failed;sources.push({name:reader?(kind==='ads'?'Google Ads':'Ad Manager'):label,complete:has===count,error:kind==='gam'&&failed?gamFailureDates(records):records.find(r=>r.error)?.error||null});
-   for(const r of records){if(!r.data)continue;times.push(r.updated);const data=JSON.parse(r.data);if(kind==='ads'){ads.push(...data.placements);totals.push(...data.totals);}else revenues.push(...data.facts.filter(f=>f.campaign===campaign));}
+   for(const r of records){if(!r.data)continue;times.push(r.updated);const data=JSON.parse(r.data);if(kind==='ads'){adsDays.push(data);ads.push(...data.placements);totals.push(...data.totals);}else revenues.push(...data.facts.filter(f=>f.campaign===campaign));}
   }
-  const owned=stored('ads',source(account,campaign),start,end).some(r=>r.data&&['DISPLAY','DEMAND_GEN'].includes(JSON.parse(r.data).type));if(!owned&&!(groupsOnly&&stored('adgroup',source(account,campaign),start,end).some(r=>r.data))&&!(groupsOnly&&db.prepare("SELECT 1 FROM roi_daily_facts WHERE kind='ads' AND source=? AND json_extract(data,'$.campaign')=? LIMIT 1").get(account,campaign)))revenues.length=0;
+  const owned=adsDays.some(day=>['DISPLAY','DEMAND_GEN'].includes(day.type));if(!owned&&!(groupsOnly&&stored('adgroup',source(account,campaign),start,end).some(r=>r.data))&&!(groupsOnly&&db.prepare("SELECT 1 FROM roi_daily_facts WHERE kind='ads' AND source=? AND json_extract(data,'$.campaign')=? LIMIT 1").get(account,campaign)))revenues.length=0;
   const rates=warehouse.readRates(start,end);
   const collision=Boolean(db.prepare("SELECT 1 FROM roi_daily_facts WHERE kind='ads' AND json_extract(data,'$.campaign')=? AND source!=? LIMIT 1").get(campaign,account));
   if(reader&&collision)revenues.length=0;
@@ -84,6 +87,13 @@ export function createPlacements(db,{google,admanager,catalog,settings,warehouse
    const groupCosts={name:'Google Ads · custo total por grupo',complete:costComplete,error:records.find(r=>r.error)?.error||null};
    const grouped=adgroupRevenueReport({...body,ads:groupAds,revenues,groupTotals,rates,collision,costComplete,costStale,gamComplete,placementComplete,groupTimezones:[...new Set(records.flatMap(r=>r.data?[JSON.parse(r.data).timezone]:[]))],baseline:baseline?.(body)});
    return {...grouped,complete:costComplete&&!costStale&&gamComplete,sources:[groupCosts,{name:'Google Ads · placements por grupo',complete:placementComplete,error:detailError},...gamSources],deductions:report.deductions,job:job?.status==='running'?{status:job.status,progress:job.progress}:null,warnings:[...new Set([...gamWarnings,...report.warnings.filter(w=>w.includes('PTAX'))]),...(!costComplete||costStale?['Custo dos grupos pendente ou com falha na coleta. Grupos e placements usam a mesma rotina configurada em Automações.']:[]),...(!placementComplete?['Detalhamento de custo por placement/grupo pendente. Isso não altera o custo total do grupo.']:[]),...(!gamComplete?['Receita parcial: há dias sem coleta completa ou uma atualização do GAM falhou.']:[]),...(collision?['ID de campanha ambíguo entre contas. Receita não exibida.']:[]),'Lucro e ROI consideram a receita identificada pelo ID do grupo. UTMs sem grupo ficam separadas. eCPM e PMR são brutos; receita segue os descontos configurados.'],updated_at:[...times,...records.map(r=>r.updated).filter(Boolean)].sort().at(-1)||null};
+  }
+  if(!reader){
+   const rows=new Map(report.rows.map(row=>[row.key,row])),excluded=exclusions.confirmed(account,campaign);
+   for(const [host,key] of displayTargets(adsDays)){
+    const row=rows.get(key);
+    if(row)(row.exclusion_targets??=[]).push({host,confirmed:excluded.has(host)});
+   }
   }
   return {...report,sources:publicSources,updated_at:times.sort().at(-1)||null,job:job?.status==='running'?{...job,progress:'Atualizando placements e receita por utm_content…'}:job,currency:'BRL',scope:'Campanha inteira · todos os sites',supported:ads.length||totals.length?true:null};
  }
@@ -150,5 +160,11 @@ export function createPlacements(db,{google,admanager,catalog,settings,warehouse
  }
 
  async function grid(body,options={}){const range=placementGridPeriod(body),days=[];for(const date of daysBetween(range.start,range.end))days.push({date,report:await read({...range,start:date,end:date},options)});return placementGrid({...range,days});}
- return {importAccount:(account,start,end)=>importPlacementAccount({google,db,save,fail,account,start,end}),async importNetwork(network,start,end){try{const key=(await admanager.keys(network.id)).find(k=>k.name==='utm_content'&&k.reportableType!=='OFF');if(!key)throw new AdsError('utm_content não está habilitada para relatórios nesta rede.',{status:422});await gamRange(network,{start,end},key);}catch(error){fail('gam',network.id,{start,end},error instanceof AdsError?error.message:'Não foi possível importar a receita por utm_content. Dados anteriores preservados.');throw error;}},read,launch,grid,gridScope:placementGridPeriod,tick,activeJobs:()=>Number(active||ticking),start(){if((autoSync===false&&hourlySync===false)||timer||stopped)return;initial=setTimeout(()=>void tick().catch(()=>{}),20000);initial.unref?.();timer=setInterval(()=>void tick().catch(()=>{}),60000);timer.unref?.();},stop(){stopped=true;clearTimeout(initial);clearTimeout(drain);clearInterval(timer);}};
+ async function exclude(body){
+  const {account}=await validate(body);
+  const records=stored('ads',source(account.id,body.campaign),body.start,body.end).filter(r=>r.data).map(r=>JSON.parse(r.data));
+  if(!displayTargets(records).has(body.host))throw new AdsError('Selecione um endereço exato informado pelo Google Ads para esta campanha e período.',{status:400});
+  return exclusions.apply(account,body.campaign,body.host);
+ }
+ return {exclude,importAccount:(account,start,end)=>importPlacementAccount({google,db,save,fail,account,start,end}),async importNetwork(network,start,end){try{const key=(await admanager.keys(network.id)).find(k=>k.name==='utm_content'&&k.reportableType!=='OFF');if(!key)throw new AdsError('utm_content não está habilitada para relatórios nesta rede.',{status:422});await gamRange(network,{start,end},key);}catch(error){fail('gam',network.id,{start,end},error instanceof AdsError?error.message:'Não foi possível importar a receita por utm_content. Dados anteriores preservados.');throw error;}},read,launch,grid,gridScope:placementGridPeriod,tick,activeJobs:()=>Number(active||ticking),start(){if((autoSync===false&&hourlySync===false)||timer||stopped)return;initial=setTimeout(()=>void tick().catch(()=>{}),20000);initial.unref?.();timer=setInterval(()=>void tick().catch(()=>{}),60000);timer.unref?.();},stop(){stopped=true;clearTimeout(initial);clearTimeout(drain);clearInterval(timer);}};
 }

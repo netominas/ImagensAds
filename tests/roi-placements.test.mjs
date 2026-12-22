@@ -1,3 +1,4 @@
+import {createCampaignChanges} from '../apps/roi/campaign-changes.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
@@ -224,4 +225,42 @@ test('placement coverage exposes all excluded costs against principal total with
  assert.equal(r.coverage.outside_roi_cost,10);assert.equal(r.coverage.unmatched_detail_cost,3);assert.equal(r.coverage.cost_difference,7);
  assert.equal(r.rows.find(r=>r.placement==='missing.com').profit,null);
  const missing=placementReport({...scope,baseline:{cost:20},complete:false});assert.equal(missing.coverage.outside_roi_cost,20);assert.equal(missing.totals.roi,null);
+});
+
+test('Display exclusions confirm an exact Ads host, preserve siblings and reconcile an uncertain write only once',async()=>{
+ const f=fixture(),changes=createCampaignChanges(f.db),host='sft3.example.com';
+ const dayData={type:'DISPLAY',placements:[
+  ads({placement:host}),ads({placement:'www.example.com'}),ads({placement:'example.com/section'}),
+  ads({placement:'app.example.com',type:'MOBILE_APPLICATION'})
+ ],totals:[]};
+ f.db.prepare('INSERT INTO roi_placement_days VALUES (?,?,?,?,?,NULL,?)').run('ads',account+':'+campaign,day,JSON.stringify(dayData),day,day);
+ const input={...scope,host},apply=()=>f.service.exclude(input);
+ try{
+  const report=await f.service.read(scope);
+  assert.deepEqual(report.rows.find(r=>r.key==='web:example.com').exclusion_targets.map(t=>t.host),[host,'www.example.com']);
+  for(const invalid of ['example.com','app.example.com','unobserved.example.com'])await assert.rejects(f.service.exclude({...scope,host:invalid}),/endereço exato/);
+  let excluded=false,writes=0;
+  f.google.search=async(id,q)=>q.includes('FROM campaign_criterion')?(excluded?[{campaignCriterion:{placement:{url:host}}}]:[]):[{campaign:{advertisingChannelType:f.state.type}}];
+  f.google.mutate=async(id,ops,options)=>{
+   assert.deepEqual(ops,[{campaignCriterionOperation:{create:{campaign:'customers/'+account+'/campaigns/'+campaign,negative:true,placement:{url:host}}}}]);
+   if(options.validateOnly)return {};
+   writes++;excluded=true;throw Error('connection lost');
+  };
+  f.state.type='DEMAND_GEN';await assert.rejects(apply(),/Display/);
+  f.state.type='DISPLAY';await assert.rejects(apply(),/sem confirmação/);
+  assert.equal(changes.list(account,campaign).length,0);
+  assert.deepEqual(await apply(),{alreadyExcluded:false});
+  assert.deepEqual(await apply(),{alreadyExcluded:true});assert.equal(writes,1);
+  const entries=changes.list(account,campaign);assert.equal(entries.length,1);assert.equal(entries[0].source,'google_ads');assert.ok(entries[0].description.includes(host));
+  assert.throws(()=>changes.remove({account,campaign,id:entries[0].id}),/auditoria/);
+  f.google.mutate=async(id,[operation],{validateOnly})=>{
+   assert.equal(operation.campaignCriterionOperation.create.placement.url,'www.example.com');
+   if(validateOnly)return {};
+   return {mutateOperationResponses:[{campaignCriterionResult:{resourceName:'customers/'+account+'/campaignCriteria/'+campaign+'~789'}}]};
+  };
+  assert.deepEqual(await f.service.exclude({...scope,host:'www.example.com'}),{alreadyExcluded:false});
+  assert.equal(changes.list(account,campaign).length,2);
+  const after=await f.service.read(scope);
+  assert.ok(after.rows.find(r=>r.key==='web:example.com').exclusion_targets.every(t=>t.confirmed));
+ }finally{f.service.stop();f.db.close();}
 });

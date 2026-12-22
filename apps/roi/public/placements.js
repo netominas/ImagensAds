@@ -1,7 +1,7 @@
 import {placementGridPanel} from './placement-grid.js';
 import {placementPeriod,validatePlacementPeriod} from './report-period.js';
 import {stickyReportHeader} from './sticky-report.js';
-export function placementsPanel({api,readOnly=false}){
+export function placementsPanel({api,readOnly=false,canExclude=false,onExcluded}){
  const $=id=>document.getElementById(id),panel=$('placements-panel'),esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  const money=v=>v==null?'—':new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL',maximumFractionDigits:2}).format(v),pct=v=>v==null?'—':new Intl.NumberFormat('pt-BR',{style:'percent',maximumFractionDigits:1}).format(v),date=v=>v?.split('-').reverse().join('/')||'';
  const status={deductions_pending:'Descontos pendentes',matched:'Vinculado',cost_only:'Sem receita vinculada',revenue_only:'Sem custo identificado',timezone:'Fusos diferentes',incomplete:'Coleta pendente',ambiguous_campaign:'Campanha ambígua',revenue_overlap:'Receita divergente',unmapped_type:'Formato ainda não conciliado'};
@@ -11,11 +11,49 @@ export function placementsPanel({api,readOnly=false}){
  stickyReportHeader(panel);$('placements-refresh').textContent=readOnly?'Recarregar placements':'Atualizar placements';
  function message(text){$('placements-message').textContent=text;}
  function filtered(){const q=$('placements-search').value.trim().toLocaleLowerCase('pt-BR'),filter=$('placements-filter').value;return (data?.rows||[]).filter(r=>!q||r.placement.toLocaleLowerCase('pt-BR').includes(q)).filter(r=>filter==='all'||(filter==='matched'?r.comparable:!r.comparable)).sort((a,b)=>{const x=a[sort],y=b[sort];if(x==null)return y==null?0:1;if(y==null)return -1;return (typeof x==='string'?x.localeCompare(y,'pt-BR'):x-y)*direction;});}
+ const dialog=$('placement-exclusion-dialog'),hostInput=$('placement-exclusion-host'),submit=$('placement-exclusion-submit');
+ let selection=null,sending=false;
+ function exclusionAction(row){
+  if(!canExclude||!row.exclusion_targets?.length)return '';
+  const allConfirmed=row.exclusion_targets.every(t=>t.confirmed);
+  return '<button type="button" class="campaign-budget-button" data-exclude-key="'+esc(row.key)+'">'+(allConfirmed?'Revisar exclusão':'Excluir canal')+'</button>';
+ }
+ $('placements-body').addEventListener('click',event=>{
+  const button=event.target.closest('[data-exclude-key]');
+  if(!button||!context||sending)return;
+  const row=data?.rows.find(r=>r.key===button.dataset.excludeKey);
+  if(!row?.exclusion_targets?.length)return;
+  selection={...context};
+  $('placement-exclusion-campaign').textContent=$('campaign-detail-name').textContent+' · ID '+context.campaign;
+  hostInput.replaceChildren(...row.exclusion_targets.map(t=>new Option(t.host+(t.confirmed?' · exclusão registrada':''),t.host)));
+  if(hostInput.options.length>1)hostInput.add(new Option('Selecione o endereço','',true,true),0);
+  $('placement-exclusion-message').textContent='';
+  submit.disabled=!hostInput.value;
+  dialog.showModal();
+ });
+ hostInput.onchange=()=>{submit.disabled=!hostInput.value;};
+ $('placement-exclusion-cancel').onclick=()=>dialog.close();
+ $('placement-exclusion-form').onsubmit=async event=>{
+  event.preventDefault();
+  if(!selection||sending||!hostInput.value)return;
+  const current=version,host=hostInput.value;
+  sending=true;hostInput.disabled=true;submit.disabled=true;
+  $('placement-exclusion-message').textContent='Conferindo a exclusão no Google Ads…';
+  try{
+   const result=await api('/placements/exclude',{...selection,host});
+   if(current===version){
+    for(const row of data?.rows||[])for(const t of row.exclusion_targets||[])if(t.host===host)t.confirmed=true;
+    render();dialog.close();message(host+(result.alreadyExcluded?' já estava excluído desta campanha.':' excluído desta campanha.'));
+   }
+  }catch(error){if(current===version)$('placement-exclusion-message').textContent=error.message;return;}
+  finally{sending=false;hostInput.disabled=false;submit.disabled=!hostInput.value;}
+  if(current===version)await onExcluded?.();
+ };
  function render(){
   const rows=filtered();exportRows=rows;$('placements-count').textContent=data?.rows.length||0;$('placements-showing').textContent=rows.length+' placements';$('placements-period').textContent=(context?date(context.start)+' a '+date(context.end):'')+(data?.deductions?.enabled?' · Descontos ativos · receita após Revenue Share e imposto configurados':'');$('placements-export').disabled=!rows.length;
   $('placements-head').innerHTML='<tr>'+columns.map(([k,label])=>'<th scope="col" aria-sort="'+(sort===k?(direction===1?'ascending':'descending'):'none')+'"><button type="button" data-placement-sort="'+k+'">'+label+(sort===k?(direction===1?' ↑':' ↓'):'')+'</button></th>').join('')+'</tr>';
   $('placements-head').querySelectorAll('[data-placement-sort]').forEach(b=>b.onclick=()=>{if(sort===b.dataset.placementSort)direction*=-1;else{sort=b.dataset.placementSort;direction=sort==='placement'?1:-1;}render();});
-  $('placements-body').innerHTML=rows.length?rows.map(r=>'<tr><td><strong>'+esc(r.placement)+'</strong><small>'+esc(status[r.status]||r.status)+' · '+esc(({WEBSITE:'Site',MOBILE_APPLICATION:'Aplicativo',YOUTUBE_CHANNEL:'Canal YouTube',YOUTUBE_VIDEO:'Vídeo YouTube'})[r.type]||r.type)+'</small></td>'+columns.slice(1).map(([k])=>'<td class="'+(['profit','roi'].includes(k)&&r[k]!=null?(r[k]<0?'negative':'positive'):'')+'">'+(k==='clicks'?(r.clicks??'—'):['roi','pmr','conversion_rate'].includes(k)?pct(r[k]):money(r[k]))+'</td>').join('')+'</tr>').join(''):'<tr><td class="empty" colspan="12">'+(data?.job?.status==='running'?'Importando placements em segundo plano…':data?.complete?'Nenhum placement para este período ou filtro.':'Os dados de placements ainda não foram importados para este período.')+'</td></tr>';
+  $('placements-body').innerHTML=rows.length?rows.map(r=>'<tr><td><strong>'+esc(r.placement)+'</strong><small>'+esc(status[r.status]||r.status)+' · '+esc(({WEBSITE:'Site',MOBILE_APPLICATION:'Aplicativo',YOUTUBE_CHANNEL:'Canal YouTube',YOUTUBE_VIDEO:'Vídeo YouTube'})[r.type]||r.type)+'</small>'+exclusionAction(r)+'</td>'+columns.slice(1).map(([k])=>'<td class="'+(['profit','roi'].includes(k)&&r[k]!=null?(r[k]<0?'negative':'positive'):'')+'">'+(k==='clicks'?(r.clicks??'—'):['roi','pmr','conversion_rate'].includes(k)?pct(r[k]):money(r[k]))+'</td>').join('')+'</tr>').join(''):'<tr><td class="empty" colspan="12">'+(data?.job?.status==='running'?'Importando placements em segundo plano…':data?.complete?'Nenhum placement para este período ou filtro.':'Os dados de placements ainda não foram importados para este período.')+'</td></tr>';
   const t=data?.totals||{};$('placements-summary').innerHTML=[['Custo vinculado',money(t.cost)],['Receita vinculada',money(t.revenue)],['Lucro dos canais vinculados',money(t.profit)],['ROI dos canais vinculados',pct(t.roi)]].map(([label,value])=>'<div><small>'+label+'</small><strong>'+value+'</strong></div>').join('');
   const c=data?.coverage;const coverage=$('placements-cost-coverage');coverage.hidden=!c;coverage.textContent=c?`Resultado parcial de ${c.matched} de ${c.placements} placements. Custo total da campanha (todos os sites): ${money(c.campaign_cost)} · Custo incluído no ROI: ${money(c.roi_cost)} · Custo fora do cálculo de ROI: ${money(c.outside_roi_cost)}. Do custo fora do cálculo, ${money(c.unmatched_detail_cost)} está detalhado sem conciliação e ${money(c.cost_difference)} corresponde à diferença entre o total da campanha e o detalhamento. Lucro e ROI acima se referem somente aos canais vinculados; não representam o resultado total da campanha.`:'';$('placements-coverage').textContent=c?`${c.matched} de ${c.placements} placements com ROI calculado. Custo total da campanha: ${money(c.campaign_cost)}. Custo detalhado por placement: ${money(c.detail_cost)}. Diferença sem rateio: ${money(c.cost_difference)}. Receita bruta identificada por utm_content: ${money(c.tracked_revenue)}. Atualizado: ${data.updated_at?new Date(data.updated_at).toLocaleString('pt-BR',{timeZone:'America/Sao_Paulo'}):'aguardando coleta'}.`:'';
   $('placements-sources').replaceChildren(...(data?.sources||[]).map(source=>{const li=document.createElement('li');li.textContent=source.name+' · '+(source.error|| (source.complete?'Coleta disponível':'Período ainda não importado'));return li;}));
@@ -33,7 +71,7 @@ export function placementsPanel({api,readOnly=false}){
   if(!scope)return;$('placements-start').value=scope.start;$('placements-end').value=scope.end;
   $('placements-preset').value=['today','yesterday','7','14'].find(p=>{const range=placementPeriod(p);return range.start===scope.start&&range.end===scope.end;})||'custom';
  }
- function changeContext(scope){context=scope?{...scope}:null;version++;clearTimeout(timer);data=null;busy=false;message('');render();controls();if(scope)void load();}
+ function changeContext(scope){if(dialog.open)dialog.close();selection=null;context=scope?{...scope}:null;version++;clearTimeout(timer);data=null;busy=false;message('');render();controls();if(scope)void load();}
  function applyDates(){if(!context)return;try{const range=validatePlacementPeriod($('placements-start').value,$('placements-end').value);ownPeriod=true;dateInputs(range);changeContext({...context,...range});}catch(e){message(e.message);}}
  $('placements-dates').onsubmit=event=>{event.preventDefault();applyDates();};
  $('placements-preset').onchange=()=>{const preset=$('placements-preset').value;if(preset==='custom'){$('placements-start').focus();return;}dateInputs(placementPeriod(preset));applyDates();};
