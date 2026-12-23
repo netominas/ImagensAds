@@ -55,7 +55,7 @@ const healthUI=healthPanel({api});
 const analysisPanel=campaignAnalysisPanel({api,readOnly});
 const updatesUI=campaignUpdatesPanel({api});
 const placementsUI=placementsPanel({api,readOnly,canExclude:viewer.role==='admin',onExcluded:async()=>{recentUI.invalidate();await changePanel.refresh();}});
-const adgroupsUI=adgroupRevenuePanel({api,readOnly});
+const adgroupsUI=adgroupRevenuePanel({api,readOnly,openExclusion:viewer.role==='admin'?placementsUI.openGroup:null});
 const sourceChoices=Object.fromEntries(['accounts','networks'].map(id=>[id,sourceSelector({select:$(id),list:$(id+'-choices'),search:$(id+'-search'),count:$(id+'-count'),activityFilter:id==='accounts'?$('accounts-activity-filter'):null,onVerify:id==='accounts'?verifyAccountActivity:null})]));
 const utilityView=()=>['networks','payments','settings','health'].includes(state.view);
 const recentUI=recentChanges({api});

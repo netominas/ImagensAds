@@ -23,27 +23,36 @@ export function placementsPanel({api,readOnly=false,canExclude=false,onExcluded}
   if(!button||!context||sending)return;
   const row=data?.rows.find(r=>r.key===button.dataset.excludeKey);
   if(!row?.exclusion_targets?.length)return;
-  selection={...context};
-  $('placement-exclusion-campaign').textContent=$('campaign-detail-name').textContent+' · ID '+context.campaign;
+  openExclusion(context,row);
+ });
+ function openExclusion(scope,row,group=null){
+  if(!canExclude||sending||dialog.open||!row.exclusion_targets?.length)return;
+  selection={scope:{...scope},group};
+  $('placement-exclusion-title').textContent=group?'Excluir canal deste grupo':'Excluir canal da campanha';
+  $('placement-exclusion-scope').textContent=(group?'A exclusão vale somente para este grupo.':'A exclusão vale para todos os grupos desta campanha.')+' Excluir um domínio pode bloquear também seus subdomínios e páginas.';
+  $('placement-exclusion-campaign').textContent=$('campaign-detail-name').textContent+' · ID '+scope.campaign+(group?' · Grupo '+group.name+' (ID '+scope.adgroup+')':'');
   hostInput.replaceChildren(...row.exclusion_targets.map(t=>new Option(t.host+(t.confirmed?' · exclusão registrada':''),t.host)));
   if(hostInput.options.length>1)hostInput.add(new Option('Selecione o endereço','',true,true),0);
   $('placement-exclusion-message').textContent='';
   submit.disabled=!hostInput.value;
   dialog.showModal();
- });
+ }
  hostInput.onchange=()=>{submit.disabled=!hostInput.value;};
  $('placement-exclusion-cancel').onclick=()=>dialog.close();
  $('placement-exclusion-form').onsubmit=async event=>{
   event.preventDefault();
   if(!selection||sending||!hostInput.value)return;
-  const current=version,host=hostInput.value;
+  const current=version,host=hostInput.value,{scope,group}=selection;
   sending=true;hostInput.disabled=true;submit.disabled=true;
   $('placement-exclusion-message').textContent='Conferindo a exclusão no Google Ads…';
   try{
-   const result=await api('/placements/exclude',{...selection,host});
+   const result=await api(group?'/adgroup-revenue/exclude':'/placements/exclude',{...scope,host});
    if(current===version){
+    if(group){dialog.close();group.done(host,result);}
+    else{
     for(const row of data?.rows||[])for(const t of row.exclusion_targets||[])if(t.host===host)t.confirmed=true;
     render();dialog.close();message(host+(result.alreadyExcluded?' já estava excluído desta campanha.':' excluído desta campanha.'));
+    }
    }
   }catch(error){if(current===version)$('placement-exclusion-message').textContent=error.message;return;}
   finally{sending=false;hostInput.disabled=false;submit.disabled=!hostInput.value;}
@@ -78,7 +87,7 @@ export function placementsPanel({api,readOnly=false,canExclude=false,onExcluded}
  for(const id of ['placements-start','placements-end'])$(id).oninput=()=>{$('placements-preset').value='custom';};
  $('placements-search').oninput=render;$('placements-filter').onchange=render;
  $('placements-export').onclick=()=>{if(!exportRows.length)return;const safe=value=>'"'+String(value??'').replace(/^[=+@-]/,"'$&").replaceAll('"','""')+'"',records=[columns.map(c=>c[1]),...exportRows.map(r=>columns.map(([k])=>r[k]))],blob=new Blob(['\ufeff'+records.map(r=>r.map(safe).join(';')).join('\r\n')],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='roi-placements-'+context.campaign+'-'+context.start+'-'+context.end+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
- return {refresh:()=>context&&!busy?load():Promise.resolve(),show(scope){
+ return {openGroup:openExclusion,refresh:()=>context&&!busy?load():Promise.resolve(),show(scope){
   panel.hidden=!scope;const next=scope?JSON.stringify(scope):'';if(next===key)return;key=next;
   const sameCampaign=scope&&context&&scope.account===context.account&&scope.campaign===context.campaign;
   // Parent refreshes must not overwrite a period chosen inside this block.

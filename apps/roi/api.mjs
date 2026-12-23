@@ -355,9 +355,9 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
    if((path==='/placement-grid/ensure'||path==='/placements/ensure')&&method==='POST')return authJSON({id:null},202);
    if(path==='/placement-grid/refresh'&&method==='POST')return authJSON(await placements.launch(placements.gridScope(body),{force:true}),202);
    if(path==='/adgroup-revenue/refresh'&&method==='POST')return authJSON(await placements.launch(body,{force:true,groupsOnly:true}),202);
-   if(path==='/placements/exclude'&&method==='POST'){
+   if(['/placements/exclude','/adgroup-revenue/exclude'].includes(path)&&method==='POST'){
     if(user?.role!=='admin')return authJSON({error:'Acesso exclusivo do administrador.'},403);
-    return authJSON(await placements.exclude(body));
+    return authJSON(path==='/adgroup-revenue/exclude'?await placements.excludeGroup(body):await placements.exclude(body));
    }
    if(path==='/placements/refresh'&&method==='POST')return authJSON(await placements.launch(body,{force:true}),202);
    if(path==='/campaign-analysis'&&method==='POST')return authJSON(await analysis.launch(body.account,body.campaign),202);

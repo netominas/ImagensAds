@@ -264,3 +264,36 @@ test('Display exclusions confirm an exact Ads host, preserve siblings and reconc
   assert.ok(after.rows.find(r=>r.key==='web:example.com').exclusion_targets.every(t=>t.confirmed));
  }finally{f.service.stop();f.db.close();}
 });
+
+test('a group exclusion uses only hosts from that Display group, with independent history and state',async()=>{
+ const f=fixture(),history=createCampaignChanges(f.db),host='www.portal.com';
+ const payload={type:'DISPLAY',placements:[
+  ads({placement:host,adgroup:'123'}),ads({placement:host,adgroup:'456'}),ads({placement:'news.portal.com',adgroup:'456'})
+ ],totals:[]};
+ f.db.prepare('INSERT INTO roi_placement_days VALUES (?,?,?,?,?,NULL,?)').run('ads',account+':'+campaign,day,JSON.stringify(payload),day,day);
+ let writes=0;
+ try{
+  f.google.search=async(id,q)=>{
+   assert.ok(q.includes('campaign.id = '+campaign)&&q.includes('ad_group.id = 123'));
+   if(q.includes('FROM ad_group_criterion'))return writes?[{adGroupCriterion:{placement:{url:host}}}]:[];
+   return [{campaign:{advertisingChannelType:'DISPLAY'},adGroup:{id:'123',name:'Primeiro'}}];
+  };
+  f.google.mutate=async(id,ops,{validateOnly})=>{
+   assert.deepEqual(ops,[{adGroupCriterionOperation:{create:{adGroup:'customers/'+account+'/adGroups/123',negative:true,placement:{url:host}}}}]);
+   if(validateOnly)return {};
+   writes++;return {mutateOperationResponses:[{adGroupCriterionResult:{resourceName:'customers/'+account+'/adGroupCriteria/123~888'}}]};
+  };
+  const body={...scope,adgroup:'123',host};
+  await assert.rejects(f.service.excludeGroup({...body,host:'news.portal.com'}),/neste grupo/);
+  await assert.rejects(f.service.excludeGroup({...body,adgroup:'unknown'}),/Grupo inválido/);
+  assert.deepEqual(await f.service.excludeGroup(body),{alreadyExcluded:false});
+  assert.deepEqual(await f.service.excludeGroup(body),{alreadyExcluded:true});
+  const groups=(await f.service.read(scope,{groupsOnly:true})).rows;
+  const targets=id=>groups.find(g=>g.id===id).placements.flatMap(p=>p.exclusion_targets||[]);
+  assert.deepEqual(targets('123'),[{host,confirmed:true}]);
+  assert.ok(targets('456').length===2&&targets('456').every(t=>!t.confirmed));
+  assert.ok((await f.service.read(scope)).rows.flatMap(p=>p.exclusion_targets||[]).every(t=>!t.confirmed));
+  const entries=history.list(account,campaign);
+  assert.equal(writes,1);assert.equal(entries.length,1);assert.match(entries[0].description,/Primeiro.*123.*www\.portal\.com/);
+ }finally{f.service.stop();f.db.close();}
+});
