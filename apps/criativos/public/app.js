@@ -128,7 +128,8 @@ $('generation-form').onsubmit=async e=>{
   if(!$('theme').value.trim())return toast('Descreva o que deseja criar.');
   if(!remote&&(keys[provider].length<10||keys[provider].length>1024||/[\r\n]/.test(keys[provider])))return toast('Verifique a chave de API em Configurações.');
   let branding;try{branding=brandEditor.generationChoice();}catch(error){return toast(error.message);}
-  if(batchUI?.isMode()){try{await batchUI.submit({theme:$('theme').value.trim(),provider,model:models[provider]||providers[provider].model,width:w,height:h,branding,extra:$('extra').value.trim(),allowText:$('allow-text').checked});}catch(error){toast(error.message);}return;}
+  if(batchUI?.isMode()){$('generation-status').hidden=true;try{await batchUI.submit({theme:$('theme').value.trim(),provider,model:models[provider]||providers[provider].model,width:w,height:h,branding,extra:$('extra').value.trim(),allowText:$('allow-text').checked});}catch(error){toast(error.message);}return;}
+  $('batch-progress').hidden=true;
   const job={token:token(),theme:$('theme').value.trim(),provider,w,h,count,created:Date.now(),branding,model:models[provider]||providers[provider].model,prompt:$('prompt-preview').textContent,promptName:templates.find(p=>p.id===$('preset').value)?.name};
   setBusy(true);currentResults=[];renderImages();status('Enviando seu briefing para a IA…');
   try{
