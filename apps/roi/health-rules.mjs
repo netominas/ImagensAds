@@ -5,12 +5,14 @@ import {gamMetrics} from './public/gam-metrics.js';
 import {shiftDay} from './warehouse.mjs';
 
 export const healthRuleNames={scale:'ROI consistente / avaliar escala',loss:'Prejuízo persistente',negative_roi:'ROI negativo no período',volatility:'Oscilação diária de ROI',roi_drop:'Queda recente de ROI',ecpm:'Queda de eCPM',pmr:'PMR fora da faixa',conversion:'Queda de conversão',ads_cpc:'Alta de CPC Ads',cpa:'Alta de custo por conversão',growth:'Custo cresce sem retorno'};
-export const healthDefaults=()=>({enabled:Object.keys(healthRuleNames),minDays:7,minSpend:50,minClicks:50,minImpressions:300,minConversions:10,roiTarget:20,positiveDays:5,lossDays:7,roiDropPoints:15,roiVariationPoints:50,ecpmDrop:20,conversionDrop:20,cpcRise:20,cpaRise:20,pmrMin:65,pmrMax:80,growthPercent:20});
+export const bellRules=['loss','roi_drop','cpa','pmr'];
+export const healthDefaults=()=>({notify:[],enabled:Object.keys(healthRuleNames),minDays:7,minSpend:50,minClicks:50,minImpressions:300,minConversions:10,roiTarget:20,positiveDays:5,lossDays:7,roiDropPoints:15,roiVariationPoints:50,ecpmDrop:20,conversionDrop:20,cpcRise:20,cpaRise:20,pmrMin:65,pmrMax:80,growthPercent:20});
 const bounds={minDays:[3,7],minSpend:[0,10000000],minClicks:[0,1000000],minImpressions:[0,100000000],minConversions:[0,1000000],roiTarget:[0,10000],positiveDays:[1,7],lossDays:[2,30],roiDropPoints:[1,10000],roiVariationPoints:[1,10000],ecpmDrop:[1,100],conversionDrop:[1,100],cpcRise:[1,1000],cpaRise:[1,1000],pmrMin:[0,100],pmrMax:[0,100],growthPercent:[1,1000]};
 export function validateHealthRules(input){
  const fail=()=>{throw new AdsError('Confira os limites e as regras de análise.',{status:400});};
  if(!input||!Array.isArray(input.enabled)||input.enabled.some(k=>!Object.hasOwn(healthRuleNames,k))||new Set(input.enabled).size!==input.enabled.length)fail();
- const out={enabled:[...input.enabled]};for(const [key,[min,max]]of Object.entries(bounds)){const v=input[key];if(!Number.isFinite(v)||v<min||v>max||(['minDays','positiveDays','lossDays'].includes(key)&&!Number.isInteger(v)))fail();out[key]=v;}
+ const notify=input.notify??[];if(!Array.isArray(notify)||notify.some(k=>!bellRules.includes(k)))fail();
+ const out={notify:[...new Set(notify)],enabled:[...input.enabled]};for(const [key,[min,max]]of Object.entries(bounds)){const v=input[key];if(!Number.isFinite(v)||v<min||v>max||(['minDays','positiveDays','lossDays'].includes(key)&&!Number.isInteger(v)))fail();out[key]=v;}
  if(out.pmrMin>out.pmrMax)fail();return out;
 }
 export function effectiveHealthRules(config,account,site){
@@ -44,9 +46,16 @@ export function evaluateHealth({days,rates={},end,rules,stale=false,canScale=tru
   if(canScale&&current.roi*100>=rules.roiTarget&&current.positive_days>=rules.positiveDays&&current.valid_days===7&&!findings.some(f=>f.severity!=='opportunity'))add('scale','opportunity',{roi:current.roi,positive_days:current.positive_days,roi_target:rules.roiTarget/100});
  }
  const status=!ready?'insufficient':findings.some(f=>f.severity==='critical')?'loss':findings.some(f=>f.severity==='warning')?'attention':findings.some(f=>f.severity==='opportunity')?'scale':'healthy';
+ const evaluable=[];
+ if(ready){
+  if(current.valid_days===7 && (streak>=rules.lossDays || currentDays.some(d=>d.comparable&&d.cost>0&&d.profit>=0)))evaluable.push('loss');
+  if(currentDays.slice(-3).filter(d=>d.comparable&&d.cost>0).length===3 && currentDays.slice(0,-3).filter(d=>d.comparable&&d.cost>0).length>=3)evaluable.push('roi_drop');
+  if(current.impressions>=rules.minImpressions&&finite(current.pmr))evaluable.push('pmr');
+  if([currentDays,priorDays].every(ds=>ds.filter(d=>d.comparable&&finite(d.cost_per_conversion)).length>=rules.minDays)&&[current,previous].every(r=>r.conversions>=rules.minConversions&&finite(r.cost_per_conversion))&&previous.cost_per_conversion>0)evaluable.push('cpa');
+ }
  const reasons=[];if(current.valid_days<rules.minDays)reasons.push('Somente '+current.valid_days+'/7 dias com custo e receita conciliados.');if(!finite(current.roi))reasons.push('ROI indisponível ou custo zero.');if((current.cost||0)<rules.minSpend)reasons.push('Gasto abaixo da amostra mínima configurada.');if(stale)reasons.push('Uma fonte relevante teve falha na coleta; os dados anteriores foram preservados.');
  if(previous.valid_days<rules.minDays)reasons.push('Comparação com a semana anterior tem cobertura insuficiente.');
- return {status,current,previous,negative_streak:streak,findings,reasons,confidence:!ready?'low':previous.valid_days===7?'high':'medium'};
+ return {status,evaluable,current,previous,negative_streak:streak,findings,reasons,confidence:!ready?'low':previous.valid_days===7?'high':'medium'};
 }
 export function healthLeaf(row,result,start,end,rules,stale){
  const days=dailyReport([row],result.rates,start,end);

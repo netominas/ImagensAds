@@ -24,7 +24,7 @@ export function createCampaignHealth(storage,{context,report,changes,generate=ge
   if(body.keys){if(typeof body.keys!=='object'||Array.isArray(body.keys)||Object.entries(body.keys).some(([k,v])=>!['openai','claude'].includes(k)||typeof v!=='string'||v&&(v.length<10||v.length>1024||/[\r\n]/.test(v))))throw new AdsError('Confira a chave de API.',{status:400});const keys=await storage.keys();if(settings().revision!==current.revision)throw new AdsError('Configuração alterada em outra sessão.',{status:409});for(const [provider,key]of Object.entries(body.keys)){if(key)keys['roi-health-'+provider]=key;else delete keys['roi-health-'+provider];}await storage.saveKeys(keys);}
   db.prepare('INSERT OR REPLACE INTO roi_health_config VALUES(1,?)').run(JSON.stringify(next));return configuration();
  }
- function prepare(body={}){
+ function prepare(body={},forBell=false){
   const c=settings(),ctx=context(),end=body.end||shiftDay(day(),-c.excludeRecentDays);
   if(!/^\d{4}-\d{2}-\d{2}$/.test(end)||Number.isNaN(Date.parse(end+'T12:00:00Z'))||new Date(end+'T12:00:00Z').toISOString().slice(0,10)!==end||end>shiftDay(day(),-c.excludeRecentDays)||end<shiftDay(day(),-365))throw new AdsError('Escolha uma data final válida, respeitando os dias recentes excluídos.',{status:400});
   const account=body.account||'',site=body.site||'';if(account&&!ctx.scope.accounts.includes(account)||typeof site!=='string'||site.length>253)throw new AdsError('Conta ou site indisponível nas fontes selecionadas.',{status:400});
@@ -34,9 +34,11 @@ export function createCampaignHealth(storage,{context,report,changes,generate=ge
   for(const row of result.rows){if(account&&row.account!==account||site&&(row.site||'Sem site identificado')!==site)continue;
    const hasActivity=(row.cost_original||[]).some(f=>f.date>=start&&f.date<=end&&f.amount>0)||(row.revenue_original||[]).some(f=>f.date>=start&&f.date<=end&&f.amount>0);if(!hasActivity)continue;
    const rules=effectiveHealthRules(c,row.account,row.site),stale=result.sources.some(s=>(s.kind==='gam'||s.id===row.account)&&s.stale),leaf=healthLeaf(row,result,historyStart,end,rules,stale);
+   if(forBell){rows.push({account:row.account,campaign:row.campaign,site:row.site||'Sem site identificado',name:row.name,rules,evaluable:leaf.evaluable,findings:leaf.findings});continue;}
    const history=changes(row.account,row.campaign).filter(change=>change.date>=baselineStart&&change.date<=end).slice(0,10).map(({date,type,description})=>({date,type,description:String(description||'').slice(0,1500)}));
    rows.push({id:hash([row.account,row.campaign,row.site]).slice(0,24),account:row.account,account_name:row.account_name||ctx.catalog.accounts.find(a=>a.id===row.account)?.name||row.account,campaign:row.campaign,name:row.name,site:row.site||'Sem site identificado',campaign_type:row.campaign_type||null,...leaf,rules,changes:history});
   }
+  if(forBell)return {rows,start,end};
   if(rows.length>c.maxCampaigns)throw new AdsError('O escopo contém '+rows.length+' campanhas/sites. Reduza o filtro ou aumente o limite nas configurações.',{status:400});
   rows.sort((a,b)=>({loss:0,attention:1,scale:2,insufficient:3,healthy:4}[a.status]-{loss:0,attention:1,scale:2,insufficient:3,healthy:4}[b.status])||(b.current.cost||0)-(a.current.cost||0));
   const summaries=field=>{const groups=new Map();for(const row of rows){const key=row[field];if(!groups.has(key))groups.set(key,{key,campaign_sites:0,comparable:0,cost:0,revenue:0,alerts:0});const g=groups.get(key);g.campaign_sites++;if(row.status!=='insufficient'){g.comparable++;g.cost+=row.current.cost;g.revenue+=row.current.revenue;}if(['loss','attention'].includes(row.status))g.alerts++;}return [...groups.values()].map(g=>({...g,cost:g.comparable?g.cost:null,revenue:g.comparable?g.revenue:null,profit:g.comparable?g.revenue-g.cost:null,roi:g.cost>0?(g.revenue-g.cost)/g.cost:null}));};
@@ -68,5 +70,5 @@ export function createCampaignHealth(storage,{context,report,changes,generate=ge
   }catch{db.prepare("UPDATE roi_health_runs SET status='error',error='A IA não concluiu a análise. Confira chave, modelo e saldo. Lotes concluídos foram preservados. Não houve nova tentativa automática; tentar novamente pode consumir créditos.',finished=? WHERE id=?").run(clock().toISOString(),id);}finally{active=false;}})();
   return get(id);
  }
- return {configuration,save,prepare,get,history,launch,activeJobs:()=>Number(active),stop(){stopped=true;}};
+ return {settings,configuration,save,prepare,get,history,launch,activeJobs:()=>Number(active),stop(){stopped=true;}};
 }

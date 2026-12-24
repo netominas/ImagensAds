@@ -1,3 +1,4 @@
+import {campaignAlerts} from '../apps/roi/health-alerts.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
@@ -65,4 +66,30 @@ test('health provider uses pinned OpenAI/Claude structured requests, rejects for
   assert.equal(new URL(captured.url).hostname,provider==='openai'?'api.openai.com':'api.anthropic.com');const body=JSON.parse(captured.body);assert.ok(provider==='openai'?body.text.format.strict:body.output_config.format.type==='json_schema');assert.equal(response.items[0].id,'abc');
   const bad={items:[{...output.items[0],id:'outside'}]};await assert.rejects(generateHealth({provider,model:'model-test',apiKey:'secret',input},async()=>Response.json(provider==='openai'?{output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(bad)}]}]}:{content:[{type:'text',text:JSON.stringify(bad)}]})));
  }
+});
+
+test('selected health findings become persistent campaign alerts with a period and per-user reads',async()=>{
+ const {service,db,calls}=fixture();
+ const inbox=campaignAlerts(db),admin={role:'admin',email:'admin@example.com'},reader={role:'reader',id:'reader',grants:[{account,campaigns:['2']}]};
+ const config=await service.configuration();config.rules.notify=['loss'];
+ await service.save(config);
+ const evaluate=()=>inbox.evaluate(service.settings(),service.prepare({},true));
+ evaluate();evaluate();
+ const items=inbox.list(admin);
+ assert.equal(items.unread,1);assert.equal(items.total,1);
+ const [alert]=items.items;assert.equal(alert.campaign,'2');assert.equal(alert.rule,'loss');
+ assert.equal(alert.site,'example.com');assert.equal(alert.start,'2026-11-23');assert.equal(alert.end,end);
+ inbox.mark(reader,alert.id);
+ assert.equal(inbox.list(reader).unread,0);assert.equal(inbox.list(admin).unread,1);
+ const denied={...reader,grants:[{account,campaigns:['1']}]};
+ assert.equal(inbox.list(denied).total,0);assert.throws(()=>inbox.mark(denied,alert.id));
+ const healthy={...service.prepare({},true).rows.find(r=>r.campaign==='2'),evaluable:[],findings:[]};
+ inbox.evaluate(service.settings(),{rows:[healthy],start:alert.start,end});
+ assert.equal(inbox.list(admin).items[0].resolved,0);
+ healthy.evaluable=['loss'];
+ inbox.evaluate(service.settings(),{rows:[healthy],start:alert.start,end});
+ assert.equal(inbox.list(admin).items[0].resolved,1);
+ evaluate();assert.equal(inbox.list(admin).total,2);assert.equal(inbox.list(reader).unread,1);
+ config.rules.notify=[];config.revision++;await service.save(config);evaluate();
+ assert.equal(inbox.list(reader).unread,0);assert.equal(calls.length,0);db.close();
 });

@@ -1,3 +1,4 @@
+import {campaignBell} from './campaign-bell.js';
 import {campaignPricingPanel} from './campaign-pricing.js';
 import {campaignUpdatesPanel} from './campaign-updates.js';
 import {adgroupRevenuePanel} from './adgroup-revenue.js';
@@ -20,6 +21,7 @@ import {gamMetrics} from './gam-metrics.js';
 import {campaignRows,dailyReport,campaignTypeLabel,siteDailyReport,campaignDateInfo,compareCampaignDates} from './campaign-report.js';
 import {requireAccess,secureFetch} from '/access.js';
 const viewer=await requireAccess();if(!viewer)throw Error('Sessão necessária.');
+campaignBell(api);
 const readOnly=viewer.role==='reader';document.body.classList.toggle('readonly',readOnly);document.querySelector('.users-nav').hidden=readOnly;document.querySelector('.script-report-nav').hidden=readOnly;document.querySelector('.automations-nav').hidden=readOnly;document.querySelector('.imports-nav').hidden=viewer.role!=='admin';document.querySelector('.settings-nav').hidden=readOnly;document.querySelector('.health-nav').hidden=viewer.role!=='admin';document.querySelector('.push-nav').hidden=viewer.role!=='admin';document.querySelector('.whatsapp-nav').hidden=viewer.role!=='admin'&&!viewer.whatsapp_sites?.length;
 window.addEventListener('storage',e=>{if(e.key==='adstudio-logout')location.replace('/login');});
 window.addEventListener('pageshow',e=>{if(e.persisted)location.reload();});

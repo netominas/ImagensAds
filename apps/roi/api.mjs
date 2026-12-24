@@ -1,3 +1,4 @@
+import {campaignAlerts} from './health-alerts.mjs';
 import {createGamRecovery} from './gam-recovery.mjs';
 import {createManualImports} from './manual-imports.mjs';
 import {createCampaignHealth} from './health.mjs';
@@ -59,7 +60,7 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
   saveResource:resource=>warehouse.putMeta('gam_campaign_report:'+network,resource)
  });
  const campaignUpdates=createCampaignUpdates(db,{warehouse,deductions:()=>deductions.read()});
- const automationDefaults={ads:autoSync,gam:autoSync,history:true,placements:false,placements_hourly:false,analysis:true,script:true};
+ const automationDefaults={ads:autoSync,gam:autoSync,history:true,placements:false,placements_hourly:false,analysis:true,script:true,health_alerts:true};
  const accountActivity=createAccountActivity(db,{warehouse,catalog,google});
  const automations=()=>({...automationDefaults,...warehouse.meta('automation_settings')});
  const budgets=createBudgets(db,google,{accountFor:async account=>{if(typeof account!=='string'||!/^\d{10}$/.test(account))throw new AdsError('Conta inválida.',{status:400});const a=(await catalog()).accounts.find(a=>a.id===account);if(!a)throw new AdsError('Conta indisponível para este painel.',{status:403});return a;}});
@@ -163,6 +164,21 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
  }
 
  const health=createCampaignHealth(storage,{context:()=>({catalog:warehouse.meta('catalog')||{accounts:[],networks:[]},scope:defaults(warehouse.meta('catalog')||{accounts:[],networks:[]}),revision:warehouse.revision()}),report:scope=>databaseReport(scope).result,changes:campaignChanges.list});
+ const alerts=campaignAlerts(db);
+ let alertTimer=null,alertRevision='';
+ function evaluateAlerts(){
+  if(!automations().health_alerts||active||manualImports.activeJobs())return;
+  const config=health.settings(),scoped=defaults(warehouse.meta('catalog')||{accounts:[],networks:[]});
+  const signature=JSON.stringify([today(),config.revision,warehouse.revision(),scoped,deductions.read()]);
+  if(signature===alertRevision)return;
+  const opted=[config.rules,...config.overrides.map(o=>o.rules)].some(r=>r.notify?.some(k=>r.enabled.includes(k)));
+  if(opted&&(!scoped.accounts.length||!scoped.networks.length))return;
+  alerts.evaluate(config,opted?health.prepare({},true):{rows:[]});
+  alertRevision=signature;
+ }
+ function tickAlerts(){
+  try{evaluateAlerts();}catch(error){console.error('Falha ao avaliar alertas de saúde:',error.message);}
+ }
  const analysis=createCampaignAnalysis(storage,{catalog,scope:()=>defaults(warehouse.meta('catalog')||{accounts:[],networks:[]}),report:scope=>databaseReport(scope).result,changes:campaignChanges.list,autoEnabled:()=>automations().analysis,isBusy:()=>active,...(generateAnalysis?{generate:generateAnalysis}:{})});
  const scheduler=createROIScheduler({enabled:()=>{const {ads,gam}=automations();return ads||gam;},reviewHistory:()=>automations().history,read:()=>warehouse.meta('auto_sync'),write:value=>warehouse.putMeta('auto_sync',value),isBusy:()=>active||Boolean(manualImports?.activeJobs())||placements.activeJobs()>0,day:today,run:async range=>{
   const data=warehouse.meta('catalog')||{accounts:[],networks:[]},selected=defaults(data),settings=automations();
@@ -244,6 +260,12 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
   const url=new URL(request.url),path=url.pathname.slice('/apps/roi/api'.length),method=request.method;
   if(!['GET','HEAD'].includes(method)&&!sameOrigin(request))return authJSON({error:'Origem não permitida.'},403);
   try{
+   if(path==='/health-alerts'||path==='/health-alerts/read'){
+    if(!['admin','reader'].includes(user?.role)||!(user.id||user.email))return authJSON({error:'Acesso indisponível.'},403);
+    if(path==='/health-alerts'&&method==='GET')return authJSON(alerts.list(user,Number(url.searchParams.get('offset')||0),url.searchParams.get('count')==='1'));
+    if(path==='/health-alerts/read'&&method==='POST'&&request.headers.get('content-type')?.startsWith('application/json'))return authJSON(alerts.mark(user,(await request.json()).id));
+    return authJSON({error:'Método inválido.'},405);
+   }
    if(path==='/whatsapp'&&method==='GET'){
     if(!canWhatsApp(user))return authJSON({error:'Acesso ao relatório de WhatsApp não autorizado.'},403);
     return authJSON(whatsapp.report(Object.fromEntries(url.searchParams),user.role==='admin'?{}:{sites:user.whatsapp_sites,readonly:true}));
@@ -335,6 +357,7 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
    }
    if(path==='/automacoes'&&method==='POST'){
     if(user?.role!=='admin')return authJSON({error:'Acesso exclusivo do administrador.'},403);
+    if(!Object.hasOwn(body,'health_alerts'))body.health_alerts=automations().health_alerts;
     const keys=Object.keys(automationDefaults);
     if(Object.keys(body).length!==keys.length||keys.some(key=>typeof body[key]!=='boolean'))return authJSON({error:'Configuração inválida.'},400);
     warehouse.putMeta('automation_settings',body);
@@ -402,7 +425,7 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
   const rows=await google.search(a.id,"SELECT campaign.id, campaign.name, campaign.advertising_channel_type, campaign.status FROM campaign WHERE campaign.status != 'REMOVED'",a.mcc);
   return rows.map(r=>({id:String(r.campaign.id),name:r.campaign.name,type:r.campaign.advertisingChannelType,status:r.campaign.status}));
  };
- api.activeJobs=()=>(active?1:0)+budgets.activeJobs()+cpas.activeJobs()+analysis.activeJobs()+health.activeJobs()+placements.activeJobs()+push.activeJobs()+whatsapp.activeJobs()+manualImports.activeJobs();api.startAuto=()=>{scheduler.start();analysis.start();placements.start();if(!recoveryTimer){recoveryTimer=setInterval(()=>void recoverPending().catch(()=>{}),60000);recoveryTimer.unref?.();}};api.stopAuto=()=>{clearInterval(recoveryTimer);recoveryTimer=null;manualImports.stop();scheduler.stop();analysis.stop();health.stop();placements.stop();};api.automaticTick=()=>scheduler.tick();return api;
+ api.activeJobs=()=>(active?1:0)+budgets.activeJobs()+cpas.activeJobs()+analysis.activeJobs()+health.activeJobs()+placements.activeJobs()+push.activeJobs()+whatsapp.activeJobs()+manualImports.activeJobs();api.startAuto=()=>{if(!alertTimer){alertTimer=setInterval(tickAlerts,60000);alertTimer.unref?.();}scheduler.start();analysis.start();placements.start();if(!recoveryTimer){recoveryTimer=setInterval(()=>void recoverPending().catch(()=>{}),60000);recoveryTimer.unref?.();}};api.stopAuto=()=>{clearInterval(alertTimer);alertTimer=null;clearInterval(recoveryTimer);recoveryTimer=null;manualImports.stop();scheduler.stop();analysis.stop();health.stop();placements.stop();};api.automaticTick=()=>scheduler.tick();return api;
 }
 
 function googleAdsDestination(requestURL, destination){
