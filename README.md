@@ -1,5 +1,13 @@
 # AK Workspace
 
+## Geração de imagens em lote
+
+No Estúdio de criativos, escolha **Em lote** no modo de geração. Informe um tema, selecione até 10 combinações de prompts e escolha de 1 a 4 imagens em cada combinação (máximo de 40 imagens). Use **Duplicar para variar** para repetir um prompt com detalhes diferentes. IA, formato e logo opcional são compartilhados pelo lote. O total de imagens aparece antes do envio; a cobrança continua sendo por imagem no provedor escolhido.
+
+A fila é persistida no servidor e processa uma imagem por vez. O menu **Lotes de imagens** permite acompanhar, interromper as pendentes e baixar as imagens prontas em um ZIP. A interrupção não cancela a chamada que já foi enviada ao provedor. Falhas não são repetidas automaticamente, e pedidos com o mesmo identificador não geram cobranças duplicadas. Reinícios do servidor encerram o acompanhamento como interrompido, sem reenviar chamadas pagas.
+
+O ZIP pronto contém JPGs nas dimensões escolhidas, com recorte central e as logos salvas nas imagens. O ZIP de originais preserva os arquivos da IA. O arquivo `LEIA-ME.txt` informa a situação das imagens, exclusões e eventuais falhas de exportação. Arquivos ZIP são transmitidos em memória, um arquivo por vez, sem criar cópias temporárias no disco do servidor. Antes de aceitar o lote e antes de cada chamada à IA, o servidor verifica o espaço para salvar as imagens.
+
 ## Finanças da casa
 
 Categorias e grupos têm uma paleta compartilhada nos cards de filtro, nas etiquetas da lista de despesas, nas listas de cadastro e nas barras de distribuição. A ordem estável do catálogo mantém as cores ao renomear ou criar novos itens, sem alterar os dados financeiros. Cards ativos também exibem um símbolo de seleção e os nomes permanecem visíveis; a cor é uma identificação adicional.

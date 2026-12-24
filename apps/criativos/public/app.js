@@ -2,8 +2,10 @@ import {providers,formats,presets,composePrompt,imagePlacement} from './core.js'
 import {requireAccess,secureFetch} from '/access.js';
 import {mountAgents,initCopies} from './copy.js';
 import {mountBrands,initBrands} from './brands.js';
+import {mountBatches,initBatches} from './batches.js';
 mountAgents();
 mountBrands();
+mountBatches();
 const account=await requireAccess();
 if(!account)throw new Error('Sessão necessária.');
 const $=id=>document.getElementById(id);
@@ -12,7 +14,7 @@ const remote=storageResponse.ok;
 if(!remote&&storageResponse.status!==404)throw new Error('Não foi possível carregar os dados do servidor.');
 const serverSettings=remote?await storageResponse.json():null;
 let configuredKeys=serverSettings?.configuredKeys||{};
-async function api(path,method='GET',body){const response=await secureFetch('/apps/criativos/api/data/'+path,{method,...(body?{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})});if(!response.ok){let data;try{data=await response.json();}catch{}throw new Error(data?.error||'Não foi possível salvar no servidor.');}return response.json();}
+async function api(path,method='GET',body){const response=await secureFetch('/apps/criativos/api/data/'+path,{method,...(body?{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})});if(!response.ok){let data;try{data=await response.json();}catch{}const error=new Error(data?.error||'Não foi possível salvar no servidor.');error.status=response.status;throw error;}return response.json();}
 if(remote){document.querySelector('#page-gallery .page-heading p').textContent='Imagens armazenadas na sua conta. Acesse, recorte e baixe em qualquer dispositivo.';document.querySelector('#page-settings .info-banner').textContent='As chaves são armazenadas criptografadas no servidor e usadas apenas para chamar a IA selecionada. Campos vazios preservam a chave salva.';}
 $('account-label').textContent=account.email;
 window.addEventListener('pageshow',event=>{if(event.persisted)location.reload();});
@@ -31,11 +33,12 @@ $('logout').onclick=async()=>{
 const escapeHTML=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const read=(key,fallback)=>{try{return JSON.parse(localStorage.getItem(key))??fallback;}catch{return fallback;}};
 let templates=serverSettings?.templates||read('adstudio-prompts',presets);
+let batchUI=null;
 if(!Array.isArray(templates)||!templates.length||templates.some(p=>!p.id||typeof p.prompt!=='string'||typeof p.name!=='string'))templates=structuredClone(presets);
 let models=serverSettings?.models||read('adstudio-models',{}),keys={},provider='gemini',count=1,images=[],currentResults=[],busy=false,editingId=null,cropImage=null,cropItem=null,exportBlob=null,exportVersion=0;
 const toast=message=>{$('toast').textContent=message;$('toast').hidden=false;clearTimeout(toast.timer);toast.timer=setTimeout(()=>$('toast').hidden=true,4500);};
 async function saveLocal(key,value){try{if(remote){await api('settings','PUT',{[key==='adstudio-prompts'?'templates':'models']:value});return true;}localStorage.setItem(key,JSON.stringify(value));return true;}catch{toast('Não foi possível salvar. Verifique a conexão e tente novamente.');return false;}}
-function page(name){document.querySelectorAll('.page').forEach(el=>el.hidden=el.id!==`page-${name}`);document.querySelectorAll('.nav-item').forEach(el=>el.classList.toggle('active',el.dataset.page===name));$('breadcrumb').textContent={home:'Estúdio de criativos',copy:'Gerador de copys','copy-library':'Prompts de texto','copy-history':'Histórico de textos',generator:'Gerar criativos',library:'Prompts de imagem',gallery:'Minhas imagens',settings:'Configurações',brands:'Marcas e logos'}[name];window.scrollTo({top:0,behavior:'smooth'});}
+function page(name){document.querySelectorAll('.page').forEach(el=>el.hidden=el.id!==`page-${name}`);document.querySelectorAll('.nav-item').forEach(el=>el.classList.toggle('active',el.dataset.page===name));$('breadcrumb').textContent={home:'Estúdio de criativos',copy:'Gerador de copys','copy-library':'Prompts de texto','copy-history':'Histórico de textos',generator:'Gerar criativos',library:'Prompts de imagem',gallery:'Minhas imagens',settings:'Configurações',brands:'Marcas e logos',batches:'Lotes de imagens'}[name];window.scrollTo({top:0,behavior:'smooth'});}
 document.querySelectorAll('[data-page]').forEach(el=>el.addEventListener('click',()=>page(el.dataset.page)));
 $('open-settings').onclick=()=>page('settings');$('manage-prompts').onclick=()=>page('library');
 document.querySelectorAll('[data-close]').forEach(el=>el.onclick=()=>$(el.dataset.close).close());
@@ -59,7 +62,7 @@ function renderTemplates(){
   $('prompt-library').querySelectorAll('[data-edit]').forEach(el=>el.onclick=()=>editPrompt(el.dataset.edit));
   $('prompt-library').querySelectorAll('[data-use]').forEach(el=>el.onclick=()=>{$('preset').value=el.dataset.use;updatePrompt();page('generator');});
   $('prompt-library').querySelectorAll('[data-delete]').forEach(el=>el.onclick=async()=>{if(templates.length===1)return toast('Mantenha pelo menos um prompt na biblioteca.');const next=templates.filter(p=>p.id!==el.dataset.delete);if(!await saveLocal('adstudio-prompts',next))return;templates=next;renderTemplates();});
-  updatePrompt();
+  updatePrompt();batchUI?.updateTemplates();
 }
 function editPrompt(id){editingId=id;const p=templates.find(p=>p.id===id);$('prompt-dialog-title').textContent=p?'Editar prompt':'Novo prompt';$('prompt-name').value=p?.name||'';$('prompt-description').value=p?.description||'';$('prompt-content').value=p?.prompt||'Crie uma imagem publicitária sobre: {{tema}}. ';$('prompt-dialog').showModal();}
 $('new-prompt').onclick=()=>editPrompt(null);
@@ -78,7 +81,7 @@ async function dbAction(mode,action){const db=await dbPromise;return new Promise
 function hydrate(item){return {...item,url:URL.createObjectURL(item.blob)};}
 async function addImage(item){if(remote){const base64=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result.split(',')[1]);reader.onerror=reject;reader.readAsDataURL(item.blob);});const meta=await api('images','POST',{id:item.id,theme:item.theme,mime:item.blob.type,base64});const saved={...meta,url:'/apps/criativos/api/data/images/'+meta.id};images.unshift(saved);renderImages();return saved;}try{await dbAction('readwrite',s=>s.put(item));}catch{toast('Imagem disponível nesta sessão, mas sem espaço para salvar no navegador. Baixe agora.');}const hydrated=hydrate(item);images.unshift(hydrated);renderImages();return hydrated;}
 async function loadImages(){try{if(remote){images=(await api('images')).map(item=>({...item,url:'/apps/criativos/api/data/images/'+item.id}));renderImages();return;}images=(await dbAction('readonly',s=>s.getAll())).sort((a,b)=>b.created-a.created).map(hydrate);renderImages();}catch{toast('Não foi possível carregar a galeria. Recarregue para tentar novamente.');}}await loadImages();
-function card(item){const branded=remote&&item.branding;const brandedUrl=item.url+'/branded?v='+encodeURIComponent(JSON.stringify(item.branding));return `<article class="image-card"><img src="${branded?brandedUrl:item.url}" ${branded?`data-branded-original="${item.url}"`:''} alt="${escapeHTML(item.theme)}" loading="lazy"><div class="image-card-body"><strong>${escapeHTML(item.theme)}</strong>${branded?'<span class="brand-tag">◇ Logo do site aplicada</span>':''}<p>${escapeHTML(providers[item.provider]?.name||'Importada')} · ${item.w} × ${item.h} px · ${new Date(item.created).toLocaleDateString('pt-BR')}</p>${item.prompt?`<p style="overflow-wrap:anywhere"><b>Prompt usado:</b> ${escapeHTML(item.promptName||'Nome não registrado')}</p><details><summary>Ver prompt completo</summary>${item.model?`<p>Modelo: ${escapeHTML(item.model)}</p>`:''}<p style="white-space:pre-wrap;overflow-wrap:anywhere">${escapeHTML(item.prompt)}</p></details>`:''}<div class="image-actions">${branded?`<a class="button light" href="${brandedUrl}&download=1">Baixar com logo</a>`:''}${remote?`<a class="button light" href="${item.url}?download=1">Baixar original</a>`:""}<button class="button light" data-crop="${item.id}">⌗ Editar e baixar</button><button class="icon-button" data-remove="${item.id}" aria-label="Excluir imagem">×</button></div></div></article>`;}
+function card(item){const branded=remote&&item.branding;const brandedUrl=item.url+'/branded?v='+encodeURIComponent(JSON.stringify(item.branding));return `<article class="image-card"><img src="${branded?brandedUrl:item.url}" ${branded?`data-branded-original="${item.url}"`:''} alt="${escapeHTML(item.theme)}" loading="lazy"><div class="image-card-body"><strong>${escapeHTML(item.theme)}</strong>${branded?'<span class="brand-tag">◇ Logo do site aplicada</span>':''}<p>${escapeHTML(providers[item.provider]?.name||'Importada')} · ${item.w} × ${item.h} px · ${new Date(item.created).toLocaleDateString('pt-BR')}</p>${item.prompt?`<p style="overflow-wrap:anywhere"><b>Prompt usado:</b> ${escapeHTML(item.promptName||'Nome não registrado')}</p>${item.variationDetail?`<p style="overflow-wrap:anywhere"><b>Detalhe:</b> ${escapeHTML(item.variationDetail)}</p>`:''}<details><summary>Ver prompt completo</summary>${item.model?`<p>Modelo: ${escapeHTML(item.model)}</p>`:''}<p style="white-space:pre-wrap;overflow-wrap:anywhere">${escapeHTML(item.prompt)}</p></details>`:''}<div class="image-actions">${branded?`<a class="button light" href="${brandedUrl}&download=1">Baixar com logo</a>`:''}${remote?`<a class="button light" href="${item.url}?download=1">Baixar original</a>`:""}<button class="button light" data-crop="${item.id}">⌗ Editar e baixar</button><button class="icon-button" data-remove="${item.id}" aria-label="Excluir imagem">×</button></div></div></article>`;}
 function renderImages(){
   $('gallery-count').textContent=images.length;$('result-count').textContent=currentResults.length;$('gallery-empty').hidden=images.length>0;
   $('empty-results').hidden=currentResults.length>0||busy;
@@ -125,6 +128,7 @@ $('generation-form').onsubmit=async e=>{
   if(!$('theme').value.trim())return toast('Descreva o que deseja criar.');
   if(!remote&&(keys[provider].length<10||keys[provider].length>1024||/[\r\n]/.test(keys[provider])))return toast('Verifique a chave de API em Configurações.');
   let branding;try{branding=brandEditor.generationChoice();}catch(error){return toast(error.message);}
+  if(batchUI?.isMode()){try{await batchUI.submit({theme:$('theme').value.trim(),provider,model:models[provider]||providers[provider].model,width:w,height:h,branding,extra:$('extra').value.trim(),allowText:$('allow-text').checked});}catch(error){toast(error.message);}return;}
   const job={token:token(),theme:$('theme').value.trim(),provider,w,h,count,created:Date.now(),branding,model:models[provider]||providers[provider].model,prompt:$('prompt-preview').textContent,promptName:templates.find(p=>p.id===$('preset').value)?.name};
   setBusy(true);currentResults=[];renderImages();status('Enviando seu briefing para a IA…');
   try{
@@ -143,4 +147,6 @@ $('download-crop').onclick=()=>{if(!exportBlob)return;const canvas=$('crop-canva
 try{const active=JSON.parse(sessionStorage.getItem('adstudio-active-job'));if(active&&Date.now()-active.created<14*60*1000){setBusy(true);pollJob(active).catch(e=>status(e.message,true)).finally(()=>setBusy(false));}}catch{}
 
 page('home');
+batchUI=initBatches({api,toast,page,templates:()=>templates,isBusy:()=>busy,onBusy:setBusy,onResults:async id=>{await loadImages();currentResults=images.filter(i=>i.batchId===id).map(i=>i.id);renderImages();},onEdit:async id=>{const item=images.find(i=>i.id===id);if(!item)throw new Error('Imagem não encontrada. Atualize a galeria.');await openCrop(item);}});
+if(!remote)$('generation-mode').querySelector('[value=batch]').disabled=true;
 void initCopies({api,toast,page}).catch(error=>toast(error.message));

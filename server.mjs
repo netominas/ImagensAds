@@ -7,6 +7,7 @@ import {runJob,validate} from './lib/generation.mjs';
 import {dataAPI} from './lib/data-api.mjs';
 import {createCopyAPI} from './lib/copy-api.mjs';
 import {createBrandsAPI} from './lib/creative-brands.mjs';
+import {createBatchAPI} from './lib/creative-batches.mjs';
 import {hashPassword,authSettings} from './lib/auth.mjs';
 import {timingSafeEqual} from 'node:crypto';
 import {memoryStore} from './lib/memory-store.mjs';
@@ -21,6 +22,7 @@ import {createMeta} from './apps/grupos/meta.mjs';
 export function createAppServer({env=process.env,authStore=memoryStore(),jobStore=memoryStore(),generate,generateText,storage,googleAds,googleGenerateText,googleGenerateImage,roiOptions,meta}={}){
   const copyAPI=storage?createCopyAPI(storage,generateText):null;
   const brandsAPI=storage?createBrandsAPI(storage):null;
+  const batchAPI=storage?createBatchAPI(storage,{brands:brandsAPI,...(generate?{generate}:{})}):null;
   const financeAPI=storage?createFinanceAPI(storage):null;
   const gruposAPI=storage?createGruposAPI(storage,{meta:meta||createMeta(env)}):null;
   const googleAPI=storage?createGoogleAdsAPI(storage,{env,...(googleAds?{google:googleAds}:{}),...(googleGenerateText?{generateText:googleGenerateText}:{}),...(googleGenerateImage?{generateImage:googleGenerateImage}:{})}):null;
@@ -28,7 +30,7 @@ export function createAppServer({env=process.env,authStore=memoryStore(),jobStor
   const users=storage?createUsers(storage.db,env):null;if(users)authStore.users=users;
   let activeJobs=0;
   const allowed=new Set(['index.html','login.js','login.css','access.js','activate.html','activate.js','favicon.svg','dashboard.js','dashboard.css','users.js','users.css']);
-  const creativeAssets=new Set(['app.js','core.js','styles.css','copy.js','copy-core.js','copy.css','brands.js','brands.css','branding-core.js']);
+  const creativeAssets=new Set(['app.js','core.js','styles.css','copy.js','copy-core.js','copy.css','brands.js','brands.css','branding-core.js','batches.js','batches.css']);
   const financeAssets=new Set(['app.js','fixed.js','catalog.js','filters.js','navigation.js','colors.js','style.css']);
   const gruposAssets=new Set(['app.js','grupo.js','numeros.js','agrupamentos.js','agrupamento.js','campanhas.js','campanha.js','common.js','style.css']);
   const financeReadPaths=new Set(['/apps/financas/api/fixed','/apps/financas/api/expenses']);
@@ -37,7 +39,7 @@ export function createAppServer({env=process.env,authStore=memoryStore(),jobStor
   const server=createServer(async(req,res)=>{
     const send=response=>{
       res.writeHead(response.status,Object.fromEntries(response.headers));
-      if(response.body)Readable.fromWeb(response.body).pipe(res);else res.end();
+      if(response.body){const stream=Readable.fromWeb(response.body);res.once('close',()=>stream.destroy());stream.once('error',()=>res.destroy());stream.pipe(res);}else res.end();
     };
     try{
       res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('X-Frame-Options','DENY');res.setHeader('Referrer-Policy','no-referrer');
@@ -189,6 +191,7 @@ export function createAppServer({env=process.env,authStore=memoryStore(),jobStor
         return send(authJSON({ok:true}));
       }
       if(isData){
+        if(/^\/api\/data\/batches(?:\/|$)/.test(url.pathname))return send(await batchAPI.api(request));
         const brandRoute=/^\/api\/data\/(?:brands|logos)(?:\/|$)/.test(url.pathname)||/^\/api\/data\/images\/[^/]+\/(?:branding|branded)$/.test(url.pathname);
         return send(await (brandRoute?brandsAPI.api(request):url.pathname.startsWith('/api/data/cop')?copyAPI(request):dataAPI(request,storage)));
       }
