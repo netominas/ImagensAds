@@ -61,13 +61,13 @@ const adgroupsUI=adgroupRevenuePanel({api,readOnly,openExclusion:viewer.role==='
 const sourceChoices=Object.fromEntries(['accounts','networks'].map(id=>[id,sourceSelector({select:$(id),list:$(id+'-choices'),search:$(id+'-search'),count:$(id+'-count'),activityFilter:id==='accounts'?$('accounts-activity-filter'):null,onVerify:id==='accounts'?verifyAccountActivity:null})]));
 const utilityView=()=>['networks','payments','settings','health'].includes(state.view);
 const recentUI=recentChanges({api});
-const quickROI=campaignQuickROI({api,money,pct,recentUI,readOnly,onOpen:()=>recentUI.close()});
+const quickROI=campaignQuickROI({api,money,pct,recentUI,readOnly,showBudget:(...args)=>budgetsUI.showBadge(...args),onOpen:()=>recentUI.close()});
 let dayChanges={account:'',campaign:'',items:[]};
 const changePanel=campaignChangePanel({api,onSaved:()=>recentUI.invalidate(),onLoaded:data=>{dayChanges=data;recentUI.seed(data);if(state.view==='campaign'&&state.account===data.account&&state.campaign===data.campaign)renderDailyTable();}});
 const pricingUI=campaignPricingPanel({api,readOnly,onSaved:async()=>{recentUI.invalidate();await changePanel.refresh();}});
 const quickChangeUI=quickCampaignChange({api,readOnly,onOpen:()=>{recentUI.close();quickROI.close();},onSaved:()=>recentUI.invalidate()});
 const cpasUI=cpaEditor({api,readOnly,onOpen:()=>{recentUI.close();quickROI.close();},onChanged:async()=>{recentUI.invalidate();if(state.view==='campaign')await changePanel.refresh();}});
-const budgetsUI=budgetEditor({api,readOnly,onChanged:async()=>{recentUI.invalidate();if(state.view==='campaign')await changePanel.refresh();}});
+const budgetsUI=budgetEditor({api,readOnly,onOpen:()=>quickROI.close(),onChanged:async()=>{recentUI.invalidate();if(state.view==='campaign')await changePanel.refresh();}});
 const infoButton=r=>`<button type="button" class="campaign-info-button" data-recent-account="${esc(r.account)}" data-recent-campaign="${esc(r.campaign)}" data-recent-name="${esc(r.name)}" aria-label="Alterações recentes de ${esc(r.name)}" aria-haspopup="dialog" aria-expanded="false" aria-controls="recent-changes-card"><span aria-hidden="true">i</span></button>`;
 const budgetButton=r=>`<${readOnly?'span':'button type="button"'} class="campaign-budget-button" data-budget-account="${esc(r.account)}" data-budget-campaign="${esc(r.campaign)}" title="Orçamento da campanha">…</${readOnly?'span':'button'}>`;
 const noteButton=r=>readOnly?'':`<button type="button" class="campaign-note-button" data-note-account="${esc(r.account)}" data-note-campaign="${esc(r.campaign)}" data-note-name="${esc(r.name)}" title="Adicionar alteração" aria-label="Adicionar alteração em ${esc(r.name)}" aria-haspopup="dialog" aria-controls="quick-change-dialog"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7M15.5 4.5l4 4M10 14l1-4L18 3a2.8 2.8 0 0 1 4 4l-7 7-4 1z"/></svg></button>`;

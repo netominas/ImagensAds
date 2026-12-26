@@ -1,12 +1,12 @@
 import {campaignTypeLabel} from './campaign-report.js';
-export function budgetEditor({api,onChanged,readOnly=false}){
+export function budgetEditor({api,onChanged,onOpen=()=>{},readOnly=false}){
  const $=id=>document.getElementById(id),dialog=$('budget-dialog'),form=$('budget-form');let current,quote,scope,busy=false,operation=null;
  const money=(micros,currency)=>new Intl.NumberFormat('pt-BR',{style:'currency',currency}).format(Number(micros)/1e6);
  const values=new Map(),fetched=new Map(),pendingAccounts=new Set();
  function paint(){for(const badge of document.querySelectorAll('.campaign-type[data-type-account]')){const data=values.get(badge.dataset.typeAccount+':'+badge.dataset.typeCampaign);if(data?.campaign_type){badge.textContent=campaignTypeLabel(data.campaign_type);if(!badge.matches('a'))badge.title='Tipo de campanha no Google Ads: '+data.campaign_type;}}for(const button of document.querySelectorAll('.campaign-budget-button[data-budget-account]')){
   const data=values.get(button.dataset.budgetAccount+':'+button.dataset.budgetCampaign);
-  if(data){const label=money(data.micros,data.currency)+(data.period==='DAILY'?'/dia':' total');button.textContent=(readOnly?'':'✎ ')+label;button.title=(readOnly?'Orçamento atual: ':'Alterar orçamento atual: ')+label+(data.shared?' · compartilhado':'')+(data.stale?' · última consulta falhou; valor salvo':'')+(data.updated?' · consultado em '+new Date(data.updated).toLocaleString('pt-BR'):'');button.setAttribute('aria-label','Alterar orçamento da campanha '+button.dataset.budgetCampaign+': '+label);}
-  else{button.textContent=pendingAccounts.has(button.dataset.budgetAccount)?'✎ …':'✎ —';button.title=pendingAccounts.has(button.dataset.budgetAccount)?'Carregando orçamento atual':'Orçamento indisponível. Clique para consultar e editar.';button.setAttribute('aria-label','Consultar orçamento da campanha '+button.dataset.budgetCampaign);}
+  if(data){const label=money(data.micros,data.currency)+(data.period==='DAILY'?'/dia':' total');button.textContent=(readOnly?'':'✎ ')+label;button.title=(readOnly?'Orçamento atual: ':'Alterar orçamento atual: ')+label+(data.shared?' · compartilhado':'')+(data.stale?' · última consulta falhou; valor salvo':'')+(data.updated?' · consultado em '+new Date(data.updated).toLocaleString('pt-BR'):'');button.setAttribute('aria-label',(readOnly?'Orçamento da campanha ':'Alterar orçamento da campanha ')+button.dataset.budgetCampaign+': '+label);}
+  else{button.textContent=(readOnly?'':'✎ ')+(pendingAccounts.has(button.dataset.budgetAccount)?'…':'—');button.title=pendingAccounts.has(button.dataset.budgetAccount)?'Carregando orçamento atual':readOnly?'Orçamento indisponível.':'Orçamento indisponível. Clique para consultar e editar.';button.setAttribute('aria-label','Consultar orçamento da campanha '+button.dataset.budgetCampaign);}
  }}
  function rememberValue(data){for(const c of data.campaigns||[{id:data.campaign}])values.set(data.account+':'+c.id,{...values.get(data.account+':'+c.id),...data,campaign_type:c.type||(c.id===data.campaign?data.campaign_type:null)||values.get(data.account+':'+c.id)?.campaign_type||null,campaign:c.id,micros:data.next??data.micros,updated:new Date().toISOString(),stale:false});paint();}
  async function loadValues(){
@@ -53,7 +53,7 @@ export function budgetEditor({api,onChanged,readOnly=false}){
  };
  $('budget-date').oninput=resetQuote;
  async function open(account,campaign){
-  if(readOnly||busy||dialog.open)return;scope={account,campaign};current=null;operation=null;resetQuote();form.reset();showSchedule(null);$('budget-date-label').hidden=true;$('budget-date').required=false;form.hidden=true;$('budget-check').hidden=true;$('budget-current').textContent='Consultando…';$('budget-name').textContent='Campanha '+campaign;message('Carregando orçamento atual do Google Ads…');dialog.showModal();lock(true);
+  if(readOnly||busy||dialog.open)return;onOpen();scope={account,campaign};current=null;operation=null;resetQuote();form.reset();showSchedule(null);$('budget-date-label').hidden=true;$('budget-date').required=false;form.hidden=true;$('budget-check').hidden=true;$('budget-current').textContent='Consultando…';$('budget-name').textContent='Campanha '+campaign;message('Carregando orçamento atual do Google Ads…');dialog.showModal();lock(true);
   try{
    current=await api('/budget?'+new URLSearchParams(scope));showSchedule(current.schedule);rememberValue(current);$('budget-name').textContent=current.name;$('budget-current').textContent=money(current.micros,current.currency)+(current.period==='DAILY'?' por dia':' no total');$('budget-currency').textContent='Moeda da conta: '+current.currency;
    const existing=pending();if(existing?.account===account&&(existing.campaign===campaign||current.campaigns.some(c=>c.id===existing.campaign))){operation=existing.id;$('budget-check').hidden=false;message('Há um envio anterior a conferir. Use Consultar resultado.');}
@@ -96,5 +96,18 @@ export function budgetEditor({api,onChanged,readOnly=false}){
   finally{lock(false);}
  };
  $('budget-check').onclick=()=>void check();
- return {open,bind(){if(!readOnly)document.querySelectorAll('[data-budget-account]').forEach(button=>button.onclick=()=>void open(button.dataset.budgetAccount,button.dataset.budgetCampaign));void loadValues();}};
+ function showBadge(slot,account,campaign){
+  const badge=document.createElement(readOnly?'span':'button');
+  badge.className='campaign-budget-button';
+  Object.assign(badge.dataset,{budgetAccount:account,budgetCampaign:campaign});
+  if(!readOnly){
+   badge.type='button';
+   badge.setAttribute('aria-haspopup','dialog');
+   badge.setAttribute('aria-controls','budget-dialog');
+   badge.onclick=()=>void open(account,campaign);
+  }
+  slot.replaceChildren(badge);
+  paint();
+ }
+ return {open,showBadge,bind(){if(!readOnly)document.querySelectorAll('[data-budget-account]').forEach(button=>button.onclick=()=>void open(button.dataset.budgetAccount,button.dataset.budgetCampaign));void loadValues();}};
 }
