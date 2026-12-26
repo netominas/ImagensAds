@@ -33,10 +33,29 @@ export function budgetEditor({api,onChanged,readOnly=false}){
   catch(error){message(error.message+' Use Consultar resultado antes de repetir qualquer ajuste.');$('budget-check').hidden=false;}
   finally{lock(false);}
  }
+ const localTime=value=>new Date(value).toLocaleString('pt-BR',{timeZone:'America/Sao_Paulo',dateStyle:'short',timeStyle:'short'});
+ function showSchedule(item){
+  const status=$('budget-schedule-status'),cancel=$('budget-cancel-schedule');
+  status.hidden=!item;cancel.hidden=item?.status!=='SCHEDULED';
+  if(!item)return;
+  const states={SCHEDULED:'Agendado',CANCELLED:'Cancelado',DONE:'Aplicado',FAILED:'Falhou',UNKNOWN:'Conferir no Google Ads',CHECKING:'Conferindo',SENDING:'Enviando'};
+  status.textContent=(states[item.status]||item.status)+' · '+localTime(item.scheduledAt)+' (Brasília) · '+money(item.micros,item.currency)+' → '+money(item.next,item.currency)+(item.error?' · '+item.error:'');
+  cancel.onclick=async()=>{
+   if(busy)return;lock(true);
+   try{showSchedule(await api('/budget-schedule-cancel',{id:item.id}));resetQuote();}
+   catch(error){message(error.message);}
+   finally{lock(false);}
+  };
+ }
+ $('budget-when').onchange=()=>{
+  resetQuote();const later=$('budget-when').value==='later';
+  $('budget-date-label').hidden=!later;$('budget-date').required=later;
+ };
+ $('budget-date').oninput=resetQuote;
  async function open(account,campaign){
-  if(readOnly||busy||dialog.open)return;scope={account,campaign};current=null;operation=null;resetQuote();form.reset();form.hidden=true;$('budget-check').hidden=true;$('budget-current').textContent='Consultando…';$('budget-name').textContent='Campanha '+campaign;message('Carregando orçamento atual do Google Ads…');dialog.showModal();lock(true);
+  if(readOnly||busy||dialog.open)return;scope={account,campaign};current=null;operation=null;resetQuote();form.reset();showSchedule(null);$('budget-date-label').hidden=true;$('budget-date').required=false;form.hidden=true;$('budget-check').hidden=true;$('budget-current').textContent='Consultando…';$('budget-name').textContent='Campanha '+campaign;message('Carregando orçamento atual do Google Ads…');dialog.showModal();lock(true);
   try{
-   current=await api('/budget?'+new URLSearchParams(scope));rememberValue(current);$('budget-name').textContent=current.name;$('budget-current').textContent=money(current.micros,current.currency)+(current.period==='DAILY'?' por dia':' no total');$('budget-currency').textContent='Moeda da conta: '+current.currency;
+   current=await api('/budget?'+new URLSearchParams(scope));showSchedule(current.schedule);rememberValue(current);$('budget-name').textContent=current.name;$('budget-current').textContent=money(current.micros,current.currency)+(current.period==='DAILY'?' por dia':' no total');$('budget-currency').textContent='Moeda da conta: '+current.currency;
    const existing=pending();if(existing?.account===account&&(existing.campaign===campaign||current.campaigns.some(c=>c.id===existing.campaign))){operation=existing.id;$('budget-check').hidden=false;message('Há um envio anterior a conferir. Use Consultar resultado.');}
    else if(current.blocked)message('Há uma alteração em andamento ou com resultado incerto neste orçamento. Confira o Google Ads antes de novos ajustes.');
    else{form.hidden=false;message('Defina o novo valor ou o percentual de aumento.');}
@@ -49,14 +68,28 @@ export function budgetEditor({api,onChanged,readOnly=false}){
  form.onsubmit=async event=>{
   event.preventDefault();if(busy||!current||!form.reportValidity())return;lock(true);resetQuote();message('Validando o ajuste no Google Ads…');
   try{
+   const later=$('budget-when').value==='later';
+   const when=later?Date.parse($('budget-date').value+':00-03:00'):null;
+   if(later&&(!Number.isFinite(when)||when<=Date.now()))throw Error('Escolha um horário futuro de Brasília.');
    quote=await api('/budget-preview',{...scope,expected:current.micros,mode:$('budget-mode').value,value:$('budget-value').value.trim()});
+   quote.scheduledAt=later?new Date(when).toISOString():null;
+   $('budget-confirm').textContent=later?'Confirmar agendamento':'Confirmar e aplicar no Google Ads';
    $('budget-before').textContent=money(quote.micros,quote.currency);$('budget-after').textContent=money(quote.next,quote.currency);$('budget-affected').replaceChildren(...quote.campaigns.map(c=>{const li=document.createElement('li');li.textContent=c.name+' · '+c.id;return li;}));
-   $('budget-shared-label').hidden=!quote.shared;$('budget-review-label').textContent=quote.shared?'Orçamento compartilhado: todas estas campanhas serão afetadas.':'Campanha que receberá o ajuste';$('budget-review').hidden=false;$('budget-confirm').hidden=false;message('Confira os valores e confirme para aplicar no Google Ads.');
+   $('budget-shared-label').hidden=!quote.shared;$('budget-review-label').textContent=quote.shared?'Orçamento compartilhado: todas estas campanhas serão afetadas.':'Campanha que receberá o ajuste';$('budget-review').hidden=false;$('budget-confirm').hidden=false;message(later?'Aplicação única em '+localTime(quote.scheduledAt)+' (Brasília). Se o orçamento mudar ou o painel ficar indisponível por cinco minutos após esse horário, revise o ajuste.':'Confira os valores e confirme para aplicar no Google Ads.');
   }catch(error){message(error.message);}
   finally{lock(false);}
  };
  $('budget-confirm').onclick=async()=>{
   if(busy||!quote)return;if(quote.shared&&!$('budget-shared').checked){message('Marque a confirmação das campanhas que compartilham este orçamento.');return;}
+  if(quote.scheduledAt){
+   lock(true);
+   try{
+    const item=await api('/budget-schedule',{id:quote.id,scheduledAt:quote.scheduledAt,confirmShared:$('budget-shared').checked});
+    showSchedule(item);resetQuote();form.hidden=true;message('Agendamento salvo. A execução ocorre mesmo com o painel fechado.');
+   }catch(error){message(error.message);}
+   finally{lock(false);}
+   return;
+  }
   operation=quote.id;remember({...scope,id:operation});lock(true);$('budget-confirm').hidden=true;message('Aplicando no Google Ads…');
   try{await completed(await api('/budget-apply',{id:operation,confirmShared:$('budget-shared').checked}));}
   catch(error){form.hidden=true;message(error.message+' Consulte o resultado antes de repetir o envio.');$('budget-check').hidden=false;}

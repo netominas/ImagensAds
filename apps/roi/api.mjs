@@ -165,7 +165,7 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
 
  const health=createCampaignHealth(storage,{context:()=>({catalog:warehouse.meta('catalog')||{accounts:[],networks:[]},scope:defaults(warehouse.meta('catalog')||{accounts:[],networks:[]}),revision:warehouse.revision()}),report:scope=>databaseReport(scope).result,changes:campaignChanges.list});
  const alerts=campaignAlerts(db);
- let alertTimer=null,alertRevision='';
+ let budgetTimer=null,alertTimer=null,alertRevision='';
  function evaluateAlerts(){
   if(!automations().health_alerts||active||manualImports.activeJobs())return;
   const config=health.settings(),scoped=defaults(warehouse.meta('catalog')||{accounts:[],networks:[]});
@@ -311,7 +311,7 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
     if(path==='/campaign-cpas')return authJSON({items:cpas.listing((url.searchParams.get('accounts')||'').split(','))});
     if(path==='/cpa')return authJSON(await cpas.read(url.searchParams.get('account'),url.searchParams.get('campaign')));
     if(path==='/cpa-operation')return authJSON(await cpas.status(url.searchParams.get('id')));
-    if(path==='/budget')return authJSON(await budgets.read(url.searchParams.get('account'),url.searchParams.get('campaign')));
+    if(path==='/budget'){const budget=await budgets.read(url.searchParams.get('account'),url.searchParams.get('campaign'));return authJSON({...budget,schedule:budgets.lastSchedule(budget.account,budget.resource)});}
     if(path==='/budget-operation')return authJSON(await budgets.status(url.searchParams.get('id')));
     if(path==='/catalog')return authJSON({...await catalog(),settings:config(),links:links(),database:true});
     if(path==='/status'){const latest=db.prepare("SELECT id FROM roi_runs WHERE status='done' ORDER BY created DESC LIMIT 1").get();return authJSON({running:runningJob(),latest:latest?.id||null,active_jobs:(active?1:0)+budgets.activeJobs()+cpas.activeJobs()+analysis.activeJobs()+health.activeJobs()+placements.activeJobs()+push.activeJobs()+whatsapp.activeJobs()+manualImports.activeJobs(),automatic:scheduler.status(),revision:warehouse.revision(),last_collection:warehouse.meta('last_collection')});}
@@ -388,6 +388,8 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
    if(path==='/cpa-preview'&&method==='POST')return authJSON(await cpas.preview(body));
    if(path==='/cpa-apply'&&method==='POST')return authJSON(await cpas.apply(body));
    if(path==='/budget-preview'&&method==='POST')return authJSON(await budgets.preview(body));
+   if(path==='/budget-schedule'&&method==='POST')return authJSON(await budgets.schedule(body));
+   if(path==='/budget-schedule-cancel'&&method==='POST')return authJSON(await budgets.cancelSchedule(body));
    if(path==='/budget-apply'&&method==='POST')return authJSON(await budgets.apply(body));
    if(path==='/campaign-pricing'){if(method!=='POST')return authJSON({error:'Método não permitido.'},405);campaignChanges.scope(body.account,body.campaign);if(!(await catalog()).accounts.some(a=>a.id===body.account))throw new AdsError('Conta indisponível para este painel.',{status:403});return authJSON(campaignPricing.save(body));}
    if(path==='/campaign-changes'){campaignChanges.scope(body.account,body.campaign);if(!(await catalog()).accounts.some(a=>a.id===body.account))throw new AdsError('Conta indisponível para este painel.',{status:403});return authJSON(method==='DELETE'?campaignChanges.remove(body):campaignChanges.save(body));}
@@ -425,7 +427,7 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
   const rows=await google.search(a.id,"SELECT campaign.id, campaign.name, campaign.advertising_channel_type, campaign.status FROM campaign WHERE campaign.status != 'REMOVED'",a.mcc);
   return rows.map(r=>({id:String(r.campaign.id),name:r.campaign.name,type:r.campaign.advertisingChannelType,status:r.campaign.status}));
  };
- api.activeJobs=()=>(active?1:0)+budgets.activeJobs()+cpas.activeJobs()+analysis.activeJobs()+health.activeJobs()+placements.activeJobs()+push.activeJobs()+whatsapp.activeJobs()+manualImports.activeJobs();api.startAuto=()=>{if(!alertTimer){alertTimer=setInterval(tickAlerts,60000);alertTimer.unref?.();}scheduler.start();analysis.start();placements.start();if(!recoveryTimer){recoveryTimer=setInterval(()=>void recoverPending().catch(()=>{}),60000);recoveryTimer.unref?.();}};api.stopAuto=()=>{clearInterval(alertTimer);alertTimer=null;clearInterval(recoveryTimer);recoveryTimer=null;manualImports.stop();scheduler.stop();analysis.stop();health.stop();placements.stop();};api.automaticTick=()=>scheduler.tick();return api;
+ api.activeJobs=()=>(active?1:0)+budgets.activeJobs()+cpas.activeJobs()+analysis.activeJobs()+health.activeJobs()+placements.activeJobs()+push.activeJobs()+whatsapp.activeJobs()+manualImports.activeJobs();api.startAuto=()=>{if(!budgetTimer){budgetTimer=setInterval(()=>void budgets.runDue().catch(()=>console.error('Falha ao consultar agendamentos de orçamento.')),5000);budgetTimer.unref?.();}if(!alertTimer){alertTimer=setInterval(tickAlerts,60000);alertTimer.unref?.();}scheduler.start();analysis.start();placements.start();if(!recoveryTimer){recoveryTimer=setInterval(()=>void recoverPending().catch(()=>{}),60000);recoveryTimer.unref?.();}};api.stopAuto=()=>{clearInterval(budgetTimer);budgetTimer=null;clearInterval(alertTimer);alertTimer=null;clearInterval(recoveryTimer);recoveryTimer=null;manualImports.stop();scheduler.stop();analysis.stop();health.stop();placements.stop();};api.automaticTick=()=>scheduler.tick();return api;
 }
 
 function googleAdsDestination(requestURL, destination){

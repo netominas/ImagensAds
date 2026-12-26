@@ -53,3 +53,40 @@ test('definite Google rejection preserves history; total budgets use total_amoun
  f.sendError=null;const q2=await f.preview({mode:'amount',value:'80'});f.invalidResponse=true;await assert.rejects(f.service.apply({id:q2.id}),e=>e.status===409);assert.equal(f.notes.list(account,campaign).length,0);
  }finally{f.db.close();}
 });
+
+test('scheduled budget survives restart, waits, and sends the reviewed amount only once',async()=>{
+ const f=fixture();
+ try{
+  const q=await f.preview({value:'25'}),when=new Date(Date.now()+3600000).toISOString();
+  await f.service.schedule({id:q.id,scheduledAt:when});
+  const worker=createBudgets(f.db,f.google,f.options);
+  await worker.runDue();
+  assert.equal(f.micros,'100000000');
+  await assert.rejects(worker.apply({id:q.id}));
+  f.db.prepare("UPDATE roi_budget_operations SET data=json_set(data,'$.scheduledAt',?) WHERE id=?").run(new Date(Date.now()-1000).toISOString(),q.id);
+  await Promise.all([worker.runDue(),worker.runDue()]);
+  await worker.runDue();
+  assert.equal(f.micros,'125000000');
+  assert.equal(f.calls.filter(call=>!call.options.validateOnly).length,1);
+  assert.match(f.notes.list(account,campaign)[0].description,/agendado/);
+  assert.equal(worker.lastSchedule(account,resource).status,'DONE');
+ }finally{f.db.close();}
+});
+test('shared schedules require consent, can be cancelled, and stop on a changed budget',async()=>{
+ const f=fixture({shared:true});
+ try{
+  const q=await f.preview(),when=new Date(Date.now()+60000).toISOString();
+  await assert.rejects(f.service.schedule({id:q.id,scheduledAt:when}));
+  await f.service.schedule({id:q.id,scheduledAt:when,confirmShared:true});
+  const second=await f.preview();
+  await assert.rejects(f.service.schedule({id:second.id,scheduledAt:when,confirmShared:true}));
+  await f.service.cancelSchedule({id:q.id});
+  await f.service.schedule({id:second.id,scheduledAt:when,confirmShared:true});
+  f.db.prepare("UPDATE roi_budget_operations SET data=json_set(data,'$.scheduledAt',?) WHERE id=?").run(new Date(Date.now()-1000).toISOString(),second.id);
+  f.micros='130000000';
+  await f.service.runDue();
+  assert.equal((await f.service.status(second.id)).status,'FAILED');
+  assert.equal((await f.service.status(q.id)).status,'CANCELLED');
+  assert.equal(f.calls.filter(call=>!call.options.validateOnly).length,0);
+ }finally{f.db.close();}
+});

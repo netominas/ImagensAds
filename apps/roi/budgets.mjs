@@ -16,6 +16,7 @@ export function createBudgets(db,google,{accountFor}){
  CREATE UNIQUE INDEX IF NOT EXISTS roi_budget_operation_lock ON roi_budget_operations(account,resource) WHERE status IN ('CHECKING','SENDING','UNKNOWN');`);
  db.exec(`CREATE TABLE IF NOT EXISTS roi_campaign_budgets(account TEXT NOT NULL,campaign TEXT NOT NULL,data TEXT NOT NULL,updated TEXT NOT NULL,PRIMARY KEY(account,campaign));
  CREATE TABLE IF NOT EXISTS roi_budget_catalog(account TEXT PRIMARY KEY,checked TEXT NOT NULL,error TEXT);`);
+ db.exec("CREATE UNIQUE INDEX IF NOT EXISTS roi_budget_scheduled_resource ON roi_budget_operations(account,resource) WHERE status='SCHEDULED'");
  const pending=new Map(),ttl=30*60000;
  function saveValues(data){const updated=stamp(),save=db.prepare('INSERT OR REPLACE INTO roi_campaign_budgets VALUES (?,?,?,?)');for(const campaign of data.campaigns||[{id:data.campaign}])save.run(data.account,campaign.id,JSON.stringify({campaign_type:campaign.type||(campaign.id===data.campaign?data.campaign_type:null)||JSON.parse(db.prepare('SELECT data FROM roi_campaign_budgets WHERE account=? AND campaign=?').get(data.account,campaign.id)?.data||'{}').campaign_type||null,account:data.account,campaign:campaign.id,currency:data.currency,period:data.period,micros:data.next??data.micros,shared:data.shared,resource:data.resource}),updated);}
  async function refreshAccount(a){
@@ -59,24 +60,62 @@ export function createBudgets(db,google,{accountFor}){
   try{await google.mutate(a.id,operations(data),{mcc:a.mcc,validateOnly:true});}catch{fail('O Google Ads não validou o orçamento. Confira o valor e as permissões da conta.',422);}
   const operation=id(),created=stamp();db.prepare("INSERT INTO roi_budget_operations VALUES (?,?,?,'PREVIEW',?,?,NULL,NULL)").run(operation,current.account,current.resource,JSON.stringify(data),created);return publicOperation(get(operation));
  }
- async function apply(body){
-  const original=get(body.id),a=await accountFor(original.account);if(original.status==='DONE')return publicOperation(original);if(original.status!=='PREVIEW')fail(original.error||'Esta operação já foi enviada. Consulte o resultado antes de repetir.',409);
-  if(Date.now()-Date.parse(original.created)>10*60000)fail('A confirmação expirou. Reabra o ajuste para consultar o orçamento atual.',409);
+ function lastSchedule(account,resource){
+  const row=db.prepare("SELECT id,status,error,data FROM roi_budget_operations WHERE account=? AND resource=? AND json_extract(data,'$.scheduledAt') IS NOT NULL ORDER BY (status='SCHEDULED') DESC,created DESC LIMIT 1").get(account,resource);
+  return row?publicOperation({...row,data:JSON.parse(row.data)}):null;
+ }
+ async function schedule(body){
+  const row=get(body.id);
+  await accountFor(row.account);
+  const when=Date.parse(body.scheduledAt);
+  if(row.status==='SCHEDULED'&&row.data.scheduledAt===body.scheduledAt)return publicOperation(row);
+  if(row.status!=='PREVIEW'||Date.now()-Date.parse(row.created)>600000)fail('Revise o orçamento novamente.',409);
+  if(!Number.isFinite(when)||new Date(when).toISOString()!==body.scheduledAt||when<=Date.now())fail('Selecione uma data e hora futuras.');
+  if(row.data.shared&&body.confirmShared!==true)fail('Confirme todas as campanhas que compartilham o orçamento.');
+  const result=db.prepare("UPDATE OR IGNORE roi_budget_operations SET status='SCHEDULED',data=? WHERE id=? AND status='PREVIEW'").run(JSON.stringify({...row.data,scheduledAt:body.scheduledAt}),row.id);
+  if(!result.changes)fail('Já existe um ajuste confirmado para esta operação ou orçamento.',409);
+  return publicOperation(get(row.id));
+ }
+ async function cancelSchedule(body){
+  const row=get(body.id);await accountFor(row.account);
+  if(!db.prepare("UPDATE roi_budget_operations SET status='CANCELLED',finished=? WHERE id=? AND status='SCHEDULED'").run(stamp(),row.id).changes)fail('Este ajuste já saiu da fila.',409);
+  return publicOperation(get(row.id));
+ }
+ let ticking=false;
+ async function runDue(){
+  if(ticking)return;
+  ticking=true;
+  try{
+   const due=db.prepare("SELECT id FROM roi_budget_operations WHERE status='SCHEDULED' AND json_extract(data,'$.scheduledAt')<=? ORDER BY json_extract(data,'$.scheduledAt')").all(stamp());
+   for(const {id} of due){
+    try{
+     const row=get(id);
+     if(Date.now()-Date.parse(row.data.scheduledAt)>=300000)fail('Horário de execução expirado. Agende novamente.');
+     await apply({id,confirmShared:true},true);
+    }catch(error){
+     db.prepare("UPDATE roi_budget_operations SET status='FAILED',error=?,finished=? WHERE id=? AND status='SCHEDULED'").run(error instanceof AdsError?error.message:'Falha ao conferir o agendamento.',stamp(),id);
+    }
+   }
+  }finally{ticking=false;}
+ }
+ async function apply(body,scheduled=false){
+  const original=get(body.id),a=await accountFor(original.account);if(original.status==='DONE')return publicOperation(original);const expectedStatus=scheduled?'SCHEDULED':'PREVIEW';if(original.status!==expectedStatus)fail(original.error||'Esta operação já foi enviada. Consulte o resultado antes de repetir.',409);
+  if(!scheduled&&Date.now()-Date.parse(original.created)>10*60000)fail('A confirmação expirou. Reabra o ajuste para consultar o orçamento atual.',409);
   if(original.data.shared&&body.confirmShared!==true)fail('Confirme o orçamento compartilhado e todas as campanhas afetadas.');
-  try{const locked=db.prepare("UPDATE roi_budget_operations SET status='CHECKING' WHERE id=? AND status='PREVIEW'").run(original.id);if(!locked.changes)fail('Operação já em andamento.',409);}catch{fail('Já existe uma alteração em andamento ou pendente para este orçamento.',409);}
+  try{const locked=db.prepare("UPDATE roi_budget_operations SET status='CHECKING' WHERE id=? AND status=?").run(original.id,expectedStatus);if(!locked.changes)fail('Operação já em andamento.',409);}catch{fail('Já existe uma alteração em andamento ou pendente para este orçamento.',409);}
   const data=original.data;let current;
-  try{current=await read(data.account,data.campaign);if(current.resource!==data.resource||current.micros!==data.micros||current.period!==data.period||current.currency!==data.currency||JSON.stringify(current.campaigns)!==JSON.stringify(data.campaigns))fail('O orçamento ou as campanhas vinculadas mudaram. Reabra o ajuste para revisar.',409);}
+  try{current=await read(data.account,data.campaign);if(current.shared!==data.shared||current.resource!==data.resource||current.micros!==data.micros||current.period!==data.period||current.currency!==data.currency||JSON.stringify(current.campaigns)!==JSON.stringify(data.campaigns))fail('O orçamento ou as campanhas vinculadas mudaram. Reabra o ajuste para revisar.',409);}
   catch(error){db.prepare("UPDATE roi_budget_operations SET status='FAILED',error=?,finished=? WHERE id=?").run('A conferência anterior ao envio falhou. Nenhuma alteração foi enviada.',stamp(),original.id);throw error;}
   db.prepare("UPDATE roi_budget_operations SET status='SENDING' WHERE id=?").run(original.id);
   let response;try{response=await google.mutate(a.id,operations(data),{mcc:a.mcc,validateOnly:false});}
   catch(error){const definite=error instanceof AdsError&&error.definite;db.prepare('UPDATE roi_budget_operations SET status=?,error=?,finished=? WHERE id=?').run(definite?'FAILED':'UNKNOWN',definite?'O Google Ads recusou a alteração.':'Resultado incerto. Confira o orçamento no Google Ads; o painel bloqueou novos envios para evitar repetição.',stamp(),original.id);throw new AdsError(get(original.id).error,{status:definite?422:409});}
   if(response?.mutateOperationResponses?.[0]?.campaignBudgetResult?.resourceName!==data.resource){db.prepare("UPDATE roi_budget_operations SET status='UNKNOWN',error='Resposta sem confirmação do orçamento. Confira o Google Ads antes de repetir.',finished=? WHERE id=?").run(stamp(),original.id);throw new AdsError(get(original.id).error,{status:409});}
-  const format=n=>new Intl.NumberFormat('pt-BR',{style:'currency',currency:data.currency}).format(Number(n)/1e6),description=`Orçamento ${data.period==='DAILY'?'diário':'total'} alterado pelo painel: ${format(data.micros)} → ${format(data.next)}.${data.mode==='increase_percent'?' Aumento solicitado: '+data.value+'%.':''}${data.shared?' Orçamento compartilhado com '+data.campaigns.length+' campanhas.':''}`;
+  const format=n=>new Intl.NumberFormat('pt-BR',{style:'currency',currency:data.currency}).format(Number(n)/1e6),description=(scheduled?'Ajuste agendado para '+new Date(data.scheduledAt).toLocaleString('pt-BR',{timeZone:'America/Sao_Paulo'})+' (Brasília). ':'')+`Orçamento ${data.period==='DAILY'?'diário':'total'} alterado pelo painel: ${format(data.micros)} → ${format(data.next)}.${data.mode==='increase_percent'?' Aumento solicitado: '+data.value+'%.':''}${data.shared?' Orçamento compartilhado com '+data.campaigns.length+' campanhas.':''}`;
   db.exec('BEGIN IMMEDIATE');try{
    for(const c of data.campaigns){const noteId=createHash('sha256').update(original.id+':'+c.id).digest('hex').slice(0,32);db.prepare('INSERT INTO roi_campaign_changes(id,account,campaign,date,type,description,created,updated,source,budget_operation) VALUES (?,?,?,?,?,?,?,?,?,?)').run(noteId,data.account,c.id,today(),Number(data.next)>Number(data.micros)?'budget_increase':'budget_decrease',description,stamp(),stamp(),'google_ads',original.id);}
    db.prepare("UPDATE roi_budget_operations SET status='DONE',finished=? WHERE id=?").run(stamp(),original.id);db.exec('COMMIT');
   }catch{db.exec('ROLLBACK');db.prepare("UPDATE roi_budget_operations SET status='UNKNOWN',error='O Google confirmou a alteração, mas o histórico precisa de revisão. Não repita o envio.' WHERE id=?").run(original.id);fail(get(original.id).error,409);}
   try{saveValues(data);}catch{/* Confirmed changes and their audit entries remain authoritative. */}return publicOperation(get(original.id));
  }
- return {read,listing,preview,apply,status:async operation=>{const row=get(operation);await accountFor(row.account);return publicOperation(row);},activeJobs};
+ return {read,listing,preview,apply,lastSchedule,schedule,cancelSchedule,runDue,status:async operation=>{const row=get(operation);await accountFor(row.account);return publicOperation(row);},activeJobs};
 }
