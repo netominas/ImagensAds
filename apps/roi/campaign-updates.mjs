@@ -4,6 +4,7 @@ import {dateRange} from './admanager.mjs';
 import {applyDeductions,deductionSummary} from './deductions.mjs';
 import {adsMetrics} from './public/ads-metrics.js';
 import {gamMetrics} from './public/gam-metrics.js';
+import {shiftDay} from './warehouse.mjs';
 import {today} from './fx.mjs';
 const stable=value=>Array.isArray(value)?value.map(stable):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(k=>[k,stable(value[k])])):value;
 const signature=value=>createHash('sha256').update(JSON.stringify(stable(value))).digest('hex');
@@ -61,5 +62,33 @@ export function createCampaignUpdates(db,{warehouse,deductions,now=()=>new Date(
   const days=db.prepare('SELECT DISTINCT day FROM roi_campaign_updates WHERE account=? AND campaign=? AND site=? ORDER BY day DESC').all(account,campaign,scopeSite).map(r=>r.day);
   return {account,campaign,site,day:start===end?start:null,start,end,timezone:'America/Sao_Paulo',currency:'BRL',items,days};
  }
- return {capture,read};
+ function hourly({account='',site='',end,days,from,to},accounts){
+  dateRange(end,end);
+  if(end>today()||![1,7,14,30].includes(days)||!Number.isInteger(from)||!Number.isInteger(to)||from<0||from>=to||to>24||typeof site!=='string'||site.length>253||site==='*'||(account&&!accounts.includes(account)))throw new AdsError('Confira a conta, o período e os horários.',{status:400});
+  const start=shiftDay(end,1-days),groups=new Map();
+  const query=db.prepare(`SELECT account,campaign,day,captured_at,basis,data FROM roi_campaign_updates
+   WHERE account IN (SELECT value FROM json_each(?)) AND site=? AND day BETWEEN ? AND ?
+   ORDER BY account,campaign,day,captured_at,id`);
+  const hour=new Intl.DateTimeFormat('en-GB',{timeZone:'America/Sao_Paulo',hour:'2-digit',hourCycle:'h23'});
+  let last=null,skipped=0;
+  for(const row of query.iterate(JSON.stringify(account?[account]:accounts),site||'*',start,end)){
+   const time=Date.parse(row.captured_at);
+   const current={...JSON.parse(row.data),account:row.account,campaign:row.campaign,day:row.day,captured_at:row.captured_at,basis:row.basis,time};
+   const prev=last;last=current;
+   if(!prev||prev.campaign!==row.campaign||prev.account!==row.account||prev.day!==row.day)continue;
+   const intervalHour=Number(hour.format(new Date((current.time+prev.time)/2)));
+   if(intervalHour<from||intervalHour>=to)continue;
+   const minutes=(current.time-prev.time)/60000;
+   const delta=updateDifference(current,prev);
+   if(delta.status!=='ok'||minutes<=0||minutes>90){skipped++;continue;}
+   const key=row.account+':'+row.campaign;
+   const group=groups.get(key)||{account:row.account,campaign:row.campaign,name:current.name,days:new Set(),minutes:0,intervals:0,cost:0,revenue:0};
+   group.days.add(row.day);group.minutes+=minutes;group.intervals++;group.cost+=delta.cost;group.revenue+=delta.revenue;
+   groups.set(key,group);
+  }
+  const rows=[...groups.values()].map(g=>({...g,days:g.days.size,profit:g.revenue-g.cost,roi:g.cost>0?(g.revenue-g.cost)/g.cost:null}));
+  rows.sort((a,b)=>(b.roi??-Infinity)-(a.roi??-Infinity)||b.profit-a.profit);
+  return {start,end,from,to,skipped,rows};
+ }
+ return {capture,read,hourly};
 }

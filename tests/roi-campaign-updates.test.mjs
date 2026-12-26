@@ -91,3 +91,20 @@ test('date ranges read saved observations in chronological order and restart del
   for(const patch of [{start:previous},{start:day,end:previous},{start:previous,end:shiftDay(day,1)},{start:shiftDay(day,-93),end:day},{start:'2026-02-30',end:day},{day,start:previous,end:day}])assert.throws(()=>f.service.read({account,campaign,site,...patch}),e=>e.status===400);
  }finally{f.db.close();}
 });
+
+test('manual hourly ranking uses weighted deltas, Brasilia midpoint and selected accounts without duplicating sites',()=>{
+ const f=fixture();
+ try{
+  f.save();f.capture();
+  f.clock=day+'T10:15:00.000Z';f.save(110,180);f.capture('two');
+  f.clock=day+'T11:15:00.000Z';f.save(140,210);f.capture('three');
+  const filter={end:day,days:7,from:6,to:8};
+  const result=f.service.hourly(filter,[account]);
+  assert.equal(result.rows.length,1);
+  const [r]=result.rows;
+  assert.deepEqual([r.cost,r.revenue,r.profit,r.roi,r.intervals,r.days],[40,60,20,.5,2,1]);
+  assert.equal(f.service.hourly({...filter,from:7},[account]).rows[0].cost,30);
+  assert.equal(f.service.hourly(filter,[other]).rows.length,0);
+  assert.throws(()=>f.service.hourly({...filter,from:8},[account]));
+ }finally{f.db.close();}
+});
