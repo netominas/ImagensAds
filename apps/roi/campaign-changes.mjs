@@ -4,7 +4,7 @@ import {today} from './fx.mjs';
 
 export const changeTypes=[
  ['budget_increase','Aumento de orçamento'],['budget_decrease','Redução de orçamento'],
- ['cpa_increase','Aumento de CPA'],['cpa_decrease','Redução de CPA'],
+ ['cpa_activation','Ativação de CPA desejado'],['cpa_increase','Aumento de CPA'],['cpa_decrease','Redução de CPA'],
  ['roas','Alteração de ROAS'],['pricing','Regra de preço'],['landing_page','Alteração de landing page'],
  ['creative','Alteração de criativos'],['targeting','Alteração de segmentação'],['status','Status da campanha'],['general','Geral'],['other','Outra alteração']
 ].map(([value,label])=>({value,label}));

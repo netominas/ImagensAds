@@ -4,9 +4,9 @@ import {DatabaseSync} from 'node:sqlite';
 import {AdsError} from '../apps/google-ads/client.mjs';
 import {createCampaignChanges} from '../apps/roi/campaign-changes.mjs';
 import {cpaAmount,createCPAs} from '../apps/roi/cpas.mjs';
-import {cpaIndicator} from '../apps/roi/public/campaign-bidding.js';
+import {campaignDetailCpa,cpaIndicator} from '../apps/roi/public/campaign-bidding.js';
 const account='1234567890',campaign='42',mcc='9876543210';
-function fixture({type='TARGET_CPA',shared=false,owner=account}={}){
+function fixture({type='TARGET_CPA',shared=false,owner=account,channel}={}){
  const db=new DatabaseSync(':memory:'),notes=createCampaignChanges(db),calls=[];
  let micros='450000',sendError,invalidResponse=false,delay,members=[{id:campaign,name:'Campanha',status:'ENABLED'},...(shared?[{id:'43',name:'Outra',status:'PAUSED'}]:[])];
  let resource=`customers/${owner}/${shared?'biddingStrategies/7':'campaigns/'+campaign}`;
@@ -15,10 +15,10 @@ function fixture({type='TARGET_CPA',shared=false,owner=account}={}){
   assert.equal(cid,account);assert.equal(login,mcc);
   if(q.includes('FROM bidding_strategy'))return [{biddingStrategy:{resourceName:resource,type,...scheme()}}];
   if(q.includes('campaign.bidding_strategy ='))return members.map(campaign=>({campaign}));
-  return [{customer:{currencyCode:'BRL'},campaign:{id:campaign,name:'Campanha',status:'ENABLED',resourceName:`customers/${account}/campaigns/${campaign}`,biddingStrategyType:type,...(shared?{biddingStrategy:resource}:scheme())}}];
+  return [{customer:{currencyCode:'BRL'},campaign:{id:campaign,name:'Campanha',status:'ENABLED',resourceName:`customers/${account}/campaigns/${campaign}`,advertisingChannelType:channel,biddingStrategyType:type,...(shared?{biddingStrategy:resource}:scheme())}}];
  },mutate:async(cid,operations,options)=>{
   calls.push({operations,options});assert.equal(cid,account);assert.equal(options.mcc,mcc);
-  if(!options.validateOnly){if(delay)await delay;if(sendError)throw sendError;const update=operations[0][shared?'biddingStrategyOperation':'campaignOperation'].update;micros=update[type==='TARGET_CPA'?'targetCpa':'maximizeConversions'].targetCpaMicros;return invalidResponse?{}:{mutateOperationResponses:[{[shared?'biddingStrategyResult':'campaignResult']:{resourceName:resource}}]};}return {};
+  if(!options.validateOnly){if(delay)await delay;if(sendError)throw sendError;const update=operations[0][shared?'biddingStrategyOperation':'campaignOperation'].update;type=update.targetCpa?'TARGET_CPA':'MAXIMIZE_CONVERSIONS';micros=(update.targetCpa??update.maximizeConversions).targetCpaMicros;return invalidResponse?{}:{mutateOperationResponses:[{[shared?'biddingStrategyResult':'campaignResult']:{resourceName:resource}}]};}return {};
  }};
  const options={accountFor:async id=>{if(id!==account)throw new AdsError('Conta inválida.',{status:403});return {id:account,mcc,currency:'BRL'};}},service=createCPAs(db,google,options);
  return {db,notes,calls,service,google,options,get micros(){return micros;},set micros(v){micros=v;},set sendError(v){sendError=v;},set invalidResponse(v){invalidResponse=v;},set delay(v){delay=v;},set members(v){members=v;},preview:()=>service.preview({account,campaign,expected:micros,mode:'amount',value:'0,55'})};
@@ -85,4 +85,34 @@ test('CPA API enforces admin and origin, exposes cached values by reader scope a
   const cache=await(await request('/campaign-cpas?accounts='+account,null,reader)).json();assert.equal(cache.items[0].bidding.target_cpa,.55);
   const hidden=await(await request('/campaign-cpas?accounts='+account,null,{role:'reader',grants:[{account,campaigns:['43']}]})).json();assert.equal(hidden.items.length,0);
  }finally{api.stopAuto();f.db.close();}
+});
+
+for(const channel of ['DISPLAY','DEMAND_GEN','PERFORMANCE_MAX','SEARCH'])test('first CPA activation for '+channel,async()=>{
+ const f=fixture({channel,type:'MAXIMIZE_CONVERSIONS'});
+ try{
+  f.micros=null;
+  const bidding={type:'MAXIMIZE_CONVERSIONS',portfolio:false,target_cpa:null};
+  assert.match(campaignDetailCpa(bidding,channel,{account,campaign}),/Definir CPA desejado/);
+  assert.equal(campaignDetailCpa(bidding,channel,{account,campaign,readOnly:true}),'');
+  const q=await f.preview();
+  assert.equal(q.micros,null);
+  const changesStrategy=['DISPLAY','DEMAND_GEN'].includes(channel);
+  assert.equal(q.nextType,changesStrategy?'TARGET_CPA':'MAXIMIZE_CONVERSIONS');
+  assert.equal(f.calls[0].operations[0].campaignOperation.updateMask,(changesStrategy?'target_cpa':'maximize_conversions')+'.target_cpa_micros');
+  assert.equal(f.calls[0].options.validateOnly,true);
+  assert.equal(f.notes.list(account,campaign).length,0);
+  await f.service.apply({id:q.id});await f.service.apply({id:q.id});
+  assert.equal(f.calls.filter(c=>!c.options.validateOnly).length,1);
+  const [note]=f.notes.list(account,campaign);
+  assert.equal(note.type,'cpa_activation');assert.match(note.description,/ativado.*0,55/);
+  assert.equal(f.service.listing([account])[0].bidding.type,q.nextType);
+ }finally{f.db.close();}
+});
+test('new target set outside the panel invalidates a pending activation',async()=>{
+ const f=fixture({channel:'DISPLAY',type:'MAXIMIZE_CONVERSIONS'});
+ try{
+  f.micros=null;const q=await f.preview();f.micros='240000';
+  await assert.rejects(f.service.apply({id:q.id}),e=>e.status===409);
+  assert.equal(f.calls.filter(c=>!c.options.validateOnly).length,0);
+ }finally{f.db.close();}
 });

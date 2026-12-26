@@ -7,6 +7,20 @@ export function campaignBidding(row,currency,checkedAt){
 
 export function latestCampaignBidding(rows){return rows.reduce((latest,row)=>row.bidding&&(!latest||row.bidding.checked_at>latest.checked_at)?row.bidding:latest,null);}
 
+export function initialCpaStrategy(channel,type,portfolio){
+ if(type!=='MAXIMIZE_CONVERSIONS')return null;
+ if(channel==='SEARCH'||(channel==='PERFORMANCE_MAX'&&!portfolio))return 'MAXIMIZE_CONVERSIONS';
+ if(!portfolio&&['DISPLAY','DEMAND_GEN'].includes(channel))return 'TARGET_CPA';
+ return null;
+}
+
+export function campaignDetailCpa(bidding,channel,options){
+ const active=cpaIndicator(bidding,{...options,valueOnly:true});
+ if(active||options.readOnly||!initialCpaStrategy(channel,bidding?.type,bidding?.portfolio))return active;
+ if(!/^\d{10}$/.test(options.account)||!/^\d{1,20}$/.test(options.campaign))return '';
+ return `<button type="button" class="campaign-cpa-value" data-cpa-account="${options.account}" data-cpa-campaign="${options.campaign}" data-cpa-checked="" aria-haspopup="dialog" aria-controls="cpa-dialog">Definir CPA desejado</button>`;
+}
+
 export function cpaIndicator(bidding,{valueOnly=false,account,campaign,readOnly=false}={}){
  if(!['MAXIMIZE_CONVERSIONS','TARGET_CPA'].includes(bidding?.type)||!Number.isFinite(bidding.target_cpa)||bidding.target_cpa<=0||! /^[A-Z]{3}$/.test(bidding.currency||'')||!Number.isFinite(Date.parse(bidding.checked_at)))return '';
  const amount=new Intl.NumberFormat('pt-BR',{style:'currency',currency:bidding.currency,minimumFractionDigits:2,maximumFractionDigits:6}).format(bidding.target_cpa);
