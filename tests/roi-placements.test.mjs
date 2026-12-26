@@ -297,3 +297,18 @@ test('a group exclusion uses only hosts from that Display group, with independen
   assert.equal(writes,1);assert.equal(entries.length,1);assert.match(entries[0].description,/Primeiro.*123.*www\.portal\.com/);
  }finally{f.service.stop();f.db.close();}
 });
+
+test('current-day placement gap uses only today even for longer ranges',async()=>{
+ const yesterday=new Date(Date.parse(day+'T12:00:00Z')-86400000).toISOString().slice(0,10);
+ const f=fixture('DISPLAY',{baseline:({start,end})=>({cost:start===end?14:114})});
+ try{
+  assert.equal((await f.service.read(scope)).current_day.undetailed_cost,null);
+  await f.service.launch(scope);
+  await done(f);
+  for(const start of [day,yesterday]){
+   const report=await f.service.read({...scope,start});
+   assert.deepEqual(report.current_day,{date:day,undetailed_cost:4});
+  }
+  assert.equal((await f.service.read({...scope,start:yesterday,end:yesterday})).current_day,undefined);
+ }finally{f.service.stop();f.db.close();}
+});

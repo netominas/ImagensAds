@@ -5,7 +5,7 @@ import {randomBytes} from 'node:crypto';
 import {AdsError} from '../google-ads/client.mjs';
 import {dateRange} from './admanager.mjs';
 import {daysBetween,shiftDay} from './warehouse.mjs';
-import {today} from './fx.mjs';
+import {today,toBRL} from './fx.mjs';
 import {placementKey,contentFacts,placementReport,adgroupRevenueReport} from './placement-model.mjs';
 
 import {createPlacementExclusions,displayTargets} from './placement-exclusions.mjs';
@@ -66,7 +66,7 @@ export function createPlacements(db,{google,admanager,catalog,settings,warehouse
   const {account: a,networks}=await validate(body),{account,campaign,start,end}=body,count=daysBetween(start,end).length,ads=[],revenues=[],totals=[],sources=[],times=[],adsDays=[];let complete=!!networks.length,stale=false;
   for(const [kind,id,label] of [['ads',source(account,campaign),'Google Ads'],...networks.map(n=>['gam',n.id,'Ad Manager · '+n.name])]){
    const records=stored(kind,id,start,end),has=records.filter(r=>r.data).length,failed=records.some(r=>r.error);complete=complete&&has===count;stale=stale||failed;sources.push({name:reader?(kind==='ads'?'Google Ads':'Ad Manager'):label,complete:has===count,error:kind==='gam'&&failed?gamFailureDates(records):records.find(r=>r.error)?.error||null});
-   for(const r of records){if(!r.data)continue;times.push(r.updated);const data=JSON.parse(r.data);if(kind==='ads'){adsDays.push(data);ads.push(...data.placements);totals.push(...data.totals);}else revenues.push(...data.facts.filter(f=>f.campaign===campaign));}
+   for(const r of records){if(!r.data)continue;times.push(r.updated);const data=JSON.parse(r.data);if(kind==='ads'){adsDays.push({...data,day:r.day});ads.push(...data.placements);totals.push(...data.totals);}else revenues.push(...data.facts.filter(f=>f.campaign===campaign));}
   }
   const owned=adsDays.some(day=>['DISPLAY','DEMAND_GEN'].includes(day.type));if(!owned&&!(groupsOnly&&stored('adgroup',source(account,campaign),start,end).some(r=>r.data))&&!(groupsOnly&&db.prepare("SELECT 1 FROM roi_daily_facts WHERE kind='ads' AND source=? AND json_extract(data,'$.campaign')=? LIMIT 1").get(account,campaign)))revenues.length=0;
   const rates=warehouse.readRates(start,end);
@@ -110,6 +110,18 @@ export function createPlacements(db,{google,admanager,catalog,settings,warehouse
     const row=rows.get(key);
     if(row)(row.exclusion_targets??=[]).push({host,confirmed:excluded.has(host)});
    }
+  }
+  const currentDay=today();
+  if(start<=currentDay&&currentDay<=end){
+   const snapshot=adsDays.find(record=>record.day===currentDay);
+   const dailySum=facts=>{
+    const costs=facts.map(f=>toBRL(f.cost,f.currency,currentDay,rates));
+    return costs.every(Number.isFinite)?costs.reduce((sum,cost)=>sum+cost,0):null;
+   };
+   const campaignCost=start===end?report.coverage.campaign_cost:
+    baseline?.({...body,start:currentDay,end:currentDay})?.cost??(snapshot?.totals.length?dailySum(snapshot.totals):null);
+   const detailCost=snapshot?dailySum(snapshot.placements):null;
+   report.current_day={date:currentDay,undetailed_cost:Number.isFinite(campaignCost)&&Number.isFinite(detailCost)?Math.max(0,campaignCost-detailCost):null};
   }
   return {...report,sources:publicSources,updated_at:times.sort().at(-1)||null,job:job?.status==='running'?{...job,progress:'Atualizando placements e receita por utm_content…'}:job,currency:'BRL',scope:'Campanha inteira · todos os sites',supported:ads.length||totals.length?true:null};
  }
