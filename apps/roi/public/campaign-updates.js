@@ -1,12 +1,49 @@
 import {placementPeriod,validatePlacementPeriod} from './report-period.js';
+const brasiliaHour=new Intl.DateTimeFormat('en-GB',{timeZone:'America/Sao_Paulo',hour:'2-digit',hourCycle:'h23'});
+export function groupUpdateHours(items){
+ const hours=Array.from({length:24},()=>({cost:0,revenue:0,days:new Set()}));
+ for(const {delta,day,captured_at} of items){
+  if(delta.status!=='ok'||!Number.isFinite(delta.cost)||!Number.isFinite(delta.revenue))continue;
+  const start=Date.parse(delta.since),end=Date.parse(captured_at),duration=end-start;
+  if(!Number.isFinite(duration)||duration<=0||duration>90*60000)continue;
+  const bucket=hours[Number(brasiliaHour.format(start+duration/2))];
+  bucket.days.add(day);bucket.cost+=delta.cost;bucket.revenue+=delta.revenue;
+ }
+ return hours.map(({cost,revenue,days},hour)=>{
+  const profit=revenue-cost;
+  return {hour,days:days.size,cost:days.size?cost:null,revenue:days.size?revenue:null,profit:days.size?profit:null,roi:cost>0?profit/cost:null};
+ });
+}
 export function campaignUpdatesPanel({api}){
  const $=id=>document.getElementById(id),panel=$('campaign-updates'),disclosure=$('updates-disclosure'),start=$('updates-start'),end=$('updates-end'),preset=$('updates-preset'),form=$('updates-dates'),reload=$('updates-reload');let scope=null,key='',version=0,loaded='',loading=false;
  const money=v=>v==null?'—':new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'}).format(v),pct=v=>v==null?'—':new Intl.NumberFormat('pt-BR',{style:'percent',minimumFractionDigits:1,maximumFractionDigits:1}).format(v);
  const stamp=v=>new Date(v).toLocaleTimeString('pt-BR',{timeZone:'America/Sao_Paulo',hour:'2-digit',minute:'2-digit',second:'2-digit'});
  const date=v=>v.split('-').reverse().join('/');
  function message(text){$('updates-message').textContent=text;}
- function clear(){loaded='';$('updates-body').replaceChildren();$('updates-table').hidden=true;message('');}
+ const view=$('updates-view'),help=$('updates-explanation'),originalHelp=help.textContent;
+ let cached=null;
+ view.onchange=()=>{
+  help.textContent=view.value==='hour'?'Cada faixa soma as variações dos dias selecionados, usando o ponto médio entre coletas no horário de Brasília. Entram intervalos comparáveis de até 90 minutos. Um traço indica valor indisponível.':originalHelp;
+  if(cached)paint(cached);
+ };
+ function clear(){cached=null;$('updates-hours').hidden=true;loaded='';$('updates-body').replaceChildren();$('updates-table').hidden=true;message('');}
  function paint(data){
+  cached=data;
+  const hourly=view.value==='hour';
+  $('updates-hours').hidden=!hourly||!data.items.length;
+  if(hourly&&data.items.length){
+   $('updates-table').hidden=true;
+   const days=(Date.parse(data.end)-Date.parse(data.start))/86400000+1;
+   const rows=groupUpdateHours(data.items),label=h=>String(h).padStart(2,'0')+':00';
+   $('updates-hours-body').replaceChildren(...rows.map(r=>{
+    const row=document.createElement('tr');
+    for(const value of [label(r.hour)+'–'+label(r.hour+1),money(r.cost),money(r.revenue),money(r.profit),pct(r.roi),r.days+' de '+days])row.insertCell().textContent=value;
+    for(const [index,value] of [[3,r.profit],[4,r.roi]])if(value!=null)row.cells[index].className=value<0?'negative':'positive';
+    return row;
+   }));
+   message('Acumulado de '+date(data.start)+' a '+date(data.end)+' · '+(data.site||'Campanha inteira')+' · '+rows.filter(r=>r.days).length+' faixas com dados comparáveis.');
+   return;
+  }
   const body=$('updates-body');body.replaceChildren();
   for(const item of data.items){
    const row=document.createElement('tr'),time=row.insertCell();time.textContent=date(item.day)+' · '+stamp(item.captured_at);time.title='Google Ads: '+stamp(item.ads_at)+' · Ad Manager: '+stamp(item.gam_at);const mode=document.createElement('small');mode.textContent=item.mode==='manual'?'Manual':'Agendada';time.append(mode);
