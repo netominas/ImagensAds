@@ -1,5 +1,5 @@
 import {placementGridPanel} from './placement-grid.js';
-import {placementPeriod,validatePlacementPeriod} from './report-period.js';
+import {bindReportPeriod,placementPeriod,validatePlacementPeriod} from './report-period.js';
 import {stickyReportHeader} from './sticky-report.js';
 export function placementsPanel({api,readOnly=false,canExclude=false,onExcluded}){
  const $=id=>document.getElementById(id),panel=$('placements-panel'),esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -11,6 +11,44 @@ export function placementsPanel({api,readOnly=false,canExclude=false,onExcluded}
  stickyReportHeader(panel);$('placements-refresh').textContent=readOnly?'Recarregar placements':'Atualizar placements';
  function message(text){$('placements-message').textContent=text;}
  function filtered(){const q=$('placements-search').value.trim().toLocaleLowerCase('pt-BR'),filter=$('placements-filter').value;return (data?.rows||[]).filter(r=>!q||r.placement.toLocaleLowerCase('pt-BR').includes(q)).filter(r=>filter==='all'||(filter==='matched'?r.comparable:!r.comparable)).sort((a,b)=>{const x=a[sort],y=b[sort];if(x==null)return y==null?0:1;if(y==null)return -1;return (typeof x==='string'?x.localeCompare(y,'pt-BR'):x-y)*direction;});}
+ const detail=$('placement-detail'),detailForm=$('placement-detail-period'),fields=detailForm.elements;
+ const detailColumns=[...columns.slice(1),['impressions','Impressões Ads'],['gross_revenue','Receita bruta'],['revenue_share','Revenue Share'],['company_tax','Imposto']];
+ let detailKey=null,detailVersion=0;
+ bindReportPeriod(detailForm,fields.preset);
+ $('placement-detail-close').onclick=()=>detail.close();
+ detail.addEventListener('close',()=>{detailVersion++;detailKey=null;});
+ detailForm.onsubmit=async event=>{
+  event.preventDefault();
+  const current=++detailVersion,body=$('placement-detail-body'),feedback=$('placement-detail-message');
+  body.replaceChildren();
+  try{
+   const range=validatePlacementPeriod(fields.start.value,fields.end.value);
+   feedback.textContent='Carregando dados do canal…';
+   const report=await api('/placement-detail?'+new URLSearchParams({...context,...range,key:detailKey}));
+   if(current!==detailVersion||!detail.open)return;
+   const add=(label,row,state)=>{
+    const tr=body.insertRow(),heading=document.createElement('th');heading.scope='row';heading.textContent=label;tr.append(heading);
+    tr.insertCell().textContent=status[row?.status]||state;
+    for(const [key] of detailColumns){
+     const cell=tr.insertCell(),value=row?.[key];
+     cell.textContent=value==null?'—':['clicks','impressions'].includes(key)?String(value):['roi','pmr','conversion_rate'].includes(key)?pct(value):money(value);
+     if(value!=null&&['profit','roi'].includes(key))cell.className=value<0?'negative':'positive';
+    }
+   };
+   add('Total do período',report.total,'Sem dados do canal');
+   for(const day of report.days)add(date(day.date),day.row,day.stale?'Falha na atualização':!day.complete?'Coleta pendente':'Sem registro');
+   feedback.textContent=[...(report.end===report.today?['O dia de hoje é parcial.']:[]),...report.warnings].join(' ');
+  }catch(error){if(current===detailVersion)feedback.textContent=error.message;}
+ };
+ function openDetail(row){
+  detailKey=row.key;
+  $('placement-detail-name').textContent=row.placement;
+  $('placement-detail-campaign').textContent=$('campaign-detail-name').textContent+' · Todos os sites da campanha';
+  $('placement-detail-head').innerHTML='<tr>'+['Data','Situação',...detailColumns.map(c=>c[1])].map(label=>'<th scope="col">'+label+'</th>').join('')+'</tr>';
+  fields.start.value=context.start;fields.end.value=context.end;fields.preset.value=$('placements-preset').value;
+  fields.start.max=fields.end.max=placementPeriod('today').end;
+  detail.showModal();detailForm.requestSubmit();
+ }
  const dialog=$('placement-exclusion-dialog'),hostInput=$('placement-exclusion-host'),submit=$('placement-exclusion-submit');
  let selection=null,sending=false;
  function exclusionAction(row){
@@ -19,6 +57,8 @@ export function placementsPanel({api,readOnly=false,canExclude=false,onExcluded}
   return '<button type="button" class="campaign-budget-button" data-exclude-key="'+esc(row.key)+'">'+(allConfirmed?'Revisar exclusão':'Excluir canal')+'</button>';
  }
  $('placements-body').addEventListener('click',event=>{
+  const channel=event.target.closest('[data-detail-key]');
+  if(channel){const row=data?.rows.find(r=>r.key===channel.dataset.detailKey);if(row)openDetail(row);return;}
   const button=event.target.closest('[data-exclude-key]');
   if(!button||!context||sending)return;
   const row=data?.rows.find(r=>r.key===button.dataset.excludeKey);
@@ -62,7 +102,7 @@ export function placementsPanel({api,readOnly=false,canExclude=false,onExcluded}
   const rows=filtered();exportRows=rows;$('placements-count').textContent=data?.rows.length||0;$('placements-showing').textContent=rows.length+' placements';$('placements-period').textContent=(context?date(context.start)+' a '+date(context.end):'')+(data?.deductions?.enabled?' · Descontos ativos · receita após Revenue Share e imposto configurados':'');$('placements-export').disabled=!rows.length;
   $('placements-head').innerHTML='<tr>'+columns.map(([k,label])=>'<th scope="col" aria-sort="'+(sort===k?(direction===1?'ascending':'descending'):'none')+'"><button type="button" data-placement-sort="'+k+'">'+label+(sort===k?(direction===1?' ↑':' ↓'):'')+'</button></th>').join('')+'</tr>';
   $('placements-head').querySelectorAll('[data-placement-sort]').forEach(b=>b.onclick=()=>{if(sort===b.dataset.placementSort)direction*=-1;else{sort=b.dataset.placementSort;direction=sort==='placement'?1:-1;}render();});
-  $('placements-body').innerHTML=rows.length?rows.map(r=>'<tr><td><strong>'+esc(r.placement)+'</strong><small>'+esc(status[r.status]||r.status)+' · '+esc(({WEBSITE:'Site',MOBILE_APPLICATION:'Aplicativo',YOUTUBE_CHANNEL:'Canal YouTube',YOUTUBE_VIDEO:'Vídeo YouTube'})[r.type]||r.type)+'</small>'+exclusionAction(r)+'</td>'+columns.slice(1).map(([k])=>'<td class="'+(['profit','roi'].includes(k)&&r[k]!=null?(r[k]<0?'negative':'positive'):'')+'">'+(k==='clicks'?(r.clicks??'—'):['roi','pmr','conversion_rate'].includes(k)?pct(r[k]):money(r[k]))+'</td>').join('')+'</tr>').join(''):'<tr><td class="empty" colspan="12">'+(data?.job?.status==='running'?'Importando placements em segundo plano…':data?.complete?'Nenhum placement para este período ou filtro.':'Os dados de placements ainda não foram importados para este período.')+'</td></tr>';
+  $('placements-body').innerHTML=rows.length?rows.map(r=>'<tr><td><button type="button" class="text-link" data-detail-key="'+esc(r.key)+'">'+esc(r.placement)+'</button><small>'+esc(status[r.status]||r.status)+' · '+esc(({WEBSITE:'Site',MOBILE_APPLICATION:'Aplicativo',YOUTUBE_CHANNEL:'Canal YouTube',YOUTUBE_VIDEO:'Vídeo YouTube'})[r.type]||r.type)+'</small>'+exclusionAction(r)+'</td>'+columns.slice(1).map(([k])=>'<td class="'+(['profit','roi'].includes(k)&&r[k]!=null?(r[k]<0?'negative':'positive'):'')+'">'+(k==='clicks'?(r.clicks??'—'):['roi','pmr','conversion_rate'].includes(k)?pct(r[k]):money(r[k]))+'</td>').join('')+'</tr>').join(''):'<tr><td class="empty" colspan="12">'+(data?.job?.status==='running'?'Importando placements em segundo plano…':data?.complete?'Nenhum placement para este período ou filtro.':'Os dados de placements ainda não foram importados para este período.')+'</td></tr>';
   const notice=$('placements-today-notice'),day=data?.current_day;
   notice.hidden=!day;
   notice.textContent=day?'O ROI de hoje ('+date(day.date)+') é parcial. '+(day.undetailed_cost==null?'Aguardando dados para calcular o custo de hoje sem detalhamento por canal.':'Custo da campanha de hoje ainda sem detalhamento por canal: '+money(day.undetailed_cost)+'.'):'';
@@ -83,7 +123,7 @@ export function placementsPanel({api,readOnly=false,canExclude=false,onExcluded}
   if(!scope)return;$('placements-start').value=scope.start;$('placements-end').value=scope.end;
   $('placements-preset').value=['today','yesterday','7','14'].find(p=>{const range=placementPeriod(p);return range.start===scope.start&&range.end===scope.end;})||'custom';
  }
- function changeContext(scope){if(dialog.open)dialog.close();selection=null;context=scope?{...scope}:null;version++;clearTimeout(timer);data=null;busy=false;message('');render();controls();if(scope)void load();}
+ function changeContext(scope){if(detail.open)detail.close();if(dialog.open)dialog.close();selection=null;context=scope?{...scope}:null;version++;clearTimeout(timer);data=null;busy=false;message('');render();controls();if(scope)void load();}
  function applyDates(){if(!context)return;try{const range=validatePlacementPeriod($('placements-start').value,$('placements-end').value);ownPeriod=true;dateInputs(range);changeContext({...context,...range});}catch(e){message(e.message);}}
  $('placements-dates').onsubmit=event=>{event.preventDefault();applyDates();};
  $('placements-preset').onchange=()=>{const preset=$('placements-preset').value;if(preset==='custom'){$('placements-start').focus();return;}dateInputs(placementPeriod(preset));applyDates();};

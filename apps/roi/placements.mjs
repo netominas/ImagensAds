@@ -61,9 +61,9 @@ export function createPlacements(db,{google,admanager,catalog,settings,warehouse
   const report=await admanager.report(network.id,{...range,key:key.id,mode:String(key.reportableType).includes('DIMENSION')?'CUSTOM_DIMENSION':'CUSTOM_CRITERIA'}),facts=contentFacts(report,network);
   save('gam',network.id,range,day=>({facts:facts.filter(f=>f.date===day),report_id:report.report_id,key:key.id}));
  }
- async function read(body,{reader=false,groupsOnly=false}={}){
+ async function read(body,{reader=false,groupsOnly=false}={},validated=null){
   if(body.adgroup!=null&&!/^(unknown|[0-9]{1,20})$/.test(body.adgroup))throw new AdsError('Grupo inválido.',{status:400});
-  const {account: a,networks}=await validate(body),{account,campaign,start,end}=body,count=daysBetween(start,end).length,ads=[],revenues=[],totals=[],sources=[],times=[],adsDays=[];let complete=!!networks.length,stale=false;
+  const {account: a,networks}=validated??await validate(body),{account,campaign,start,end}=body,count=daysBetween(start,end).length,ads=[],revenues=[],totals=[],sources=[],times=[],adsDays=[];let complete=!!networks.length,stale=false;
   for(const [kind,id,label] of [['ads',source(account,campaign),'Google Ads'],...networks.map(n=>['gam',n.id,'Ad Manager · '+n.name])]){
    const records=stored(kind,id,start,end),has=records.filter(r=>r.data).length,failed=records.some(r=>r.error);complete=complete&&has===count;stale=stale||failed;sources.push({name:reader?(kind==='ads'?'Google Ads':'Ad Manager'):label,complete:has===count,error:kind==='gam'&&failed?gamFailureDates(records):records.find(r=>r.error)?.error||null});
    for(const r of records){if(!r.data)continue;times.push(r.updated);const data=JSON.parse(r.data);if(kind==='ads'){adsDays.push({...data,day:r.day});ads.push(...data.placements);totals.push(...data.totals);}else revenues.push(...data.facts.filter(f=>f.campaign===campaign));}
@@ -187,6 +187,18 @@ export function createPlacements(db,{google,admanager,catalog,settings,warehouse
   }finally{ticking=false;if(progressed&&hourlyEnabled()&&!stopped){clearTimeout(drain);drain=setTimeout(()=>void tick().catch(()=>{}),1000);drain.unref?.();}}
  }
 
+ async function channelDetail(body){
+  const {key,account,campaign,start,end}=body;
+  if(typeof key!=='string'||!key||key.length>4096)throw new AdsError('Placement inválido.',{status:400});
+  const scope={account,campaign,start,end},validated=await validate(scope);
+  const readRange=(from,to)=>read({...scope,start:from,end:to},{reader:true},validated);
+  const period=await readRange(start,end),find=report=>report.rows.find(row=>row.key===key)??null,days=[];
+  for(const date of daysBetween(start,end)){
+   const day=start===end?period:await readRange(date,date);
+   days.push({date,row:find(day),complete:day.complete,stale:day.stale});
+  }
+  return {...scope,key,total:find(period),days,warnings:period.warnings,today:today()};
+ }
  async function grid(body,options={}){const range=placementGridPeriod(body),days=[];for(const date of daysBetween(range.start,range.end))days.push({date,report:await read({...range,start:date,end:date},options)});return placementGrid({...range,days});}
  async function excludeGroup(body){
   if(typeof body.adgroup!=='string'||!/^\d{1,20}$/.test(body.adgroup))throw new AdsError('Grupo inválido.',{status:400});
@@ -202,5 +214,5 @@ export function createPlacements(db,{google,admanager,catalog,settings,warehouse
   if(!displayTargets(records).has(body.host))throw new AdsError('Selecione um endereço exato informado pelo Google Ads para esta campanha e período.',{status:400});
   return exclusions.apply(account,body.campaign,body.host);
  }
- return {exclude,excludeGroup,importAccount:(account,start,end)=>importPlacementAccount({google,db,save,fail,account,start,end}),async importNetwork(network,start,end){try{const key=(await admanager.keys(network.id)).find(k=>k.name==='utm_content'&&k.reportableType!=='OFF');if(!key)throw new AdsError('utm_content não está habilitada para relatórios nesta rede.',{status:422});await gamRange(network,{start,end},key);}catch(error){fail('gam',network.id,{start,end},error instanceof AdsError?error.message:'Não foi possível importar a receita por utm_content. Dados anteriores preservados.');throw error;}},read,launch,grid,gridScope:placementGridPeriod,tick,activeJobs:()=>Number(active||ticking),start(){if((autoSync===false&&hourlySync===false)||timer||stopped)return;initial=setTimeout(()=>void tick().catch(()=>{}),20000);initial.unref?.();timer=setInterval(()=>void tick().catch(()=>{}),60000);timer.unref?.();},stop(){stopped=true;clearTimeout(initial);clearTimeout(drain);clearInterval(timer);}};
+ return {exclude,excludeGroup,importAccount:(account,start,end)=>importPlacementAccount({google,db,save,fail,account,start,end}),async importNetwork(network,start,end){try{const key=(await admanager.keys(network.id)).find(k=>k.name==='utm_content'&&k.reportableType!=='OFF');if(!key)throw new AdsError('utm_content não está habilitada para relatórios nesta rede.',{status:422});await gamRange(network,{start,end},key);}catch(error){fail('gam',network.id,{start,end},error instanceof AdsError?error.message:'Não foi possível importar a receita por utm_content. Dados anteriores preservados.');throw error;}},read,channelDetail,launch,grid,gridScope:placementGridPeriod,tick,activeJobs:()=>Number(active||ticking),start(){if((autoSync===false&&hourlySync===false)||timer||stopped)return;initial=setTimeout(()=>void tick().catch(()=>{}),20000);initial.unref?.();timer=setInterval(()=>void tick().catch(()=>{}),60000);timer.unref?.();},stop(){stopped=true;clearTimeout(initial);clearTimeout(drain);clearInterval(timer);}};
 }

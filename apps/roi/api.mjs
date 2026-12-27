@@ -236,6 +236,7 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
    const result=await budgets.listing(accounts,{refresh:false});return authJSON({items:result.items.filter(r=>canCampaign(user,r.account,r.campaign)).map(({account,campaign,campaign_type,currency,period,micros,updated,stale})=>({account,campaign,campaign_type,currency,period,micros,updated,stale})),warnings:[]});
   }
     if(path==='/roi-grid')return authJSON(await gridData({site:url.searchParams.get('site'),end:url.searchParams.get('end')},user));
+  if(path==='/placement-detail'){const body=Object.fromEntries(['account','campaign','start','end','key'].map(k=>[k,url.searchParams.get(k)]));if(!canCampaign(user,body.account,body.campaign))return denied();return authJSON(await placements.channelDetail(body));}
   if(path==='/placement-grid'){const body=Object.fromEntries(['account','campaign','end'].map(k=>[k,url.searchParams.get(k)]));if(!canCampaign(user,body.account,body.campaign))return denied();return authJSON(await placements.grid(body,{reader:true}));}
   if(path==='/placements'||path==='/adgroup-revenue'){const body=Object.fromEntries(['account','campaign','start','end','adgroup'].map(k=>[k,url.searchParams.get(k)]));if(!canCampaign(user,body.account,body.campaign))return denied();return authJSON(await placements.read(body,{reader:true,groupsOnly:path==='/adgroup-revenue'}));}
   if(path==='/campaign-analysis'){const account=url.searchParams.get('account'),campaign=url.searchParams.get('campaign');if(!canCampaign(user,account,campaign))return denied();return authJSON(await analysis.list(account,campaign,{reader:true}));}
@@ -299,6 +300,7 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
     if(path==='/campaign-quick-roi')return authJSON(campaignQuickROI(url.searchParams));
     if(path==='/deductions')return authJSON(deductions.read());
     if(path==='/roi-grid')return authJSON(await gridData({site:url.searchParams.get('site'),end:url.searchParams.get('end')},user));
+    if(path==='/placement-detail')return authJSON(await placements.channelDetail(Object.fromEntries(['account','campaign','start','end','key'].map(k=>[k,url.searchParams.get(k)]))));
     if(path==='/placement-grid')return authJSON(await placements.grid(Object.fromEntries(['account','campaign','end'].map(k=>[k,url.searchParams.get(k)]))));
     if(path==='/placements'||path==='/adgroup-revenue')return authJSON(await placements.read(Object.fromEntries(['account','campaign','start','end','adgroup'].map(k=>[k,url.searchParams.get(k)])),{groupsOnly:path==='/adgroup-revenue'}));
     if(path==='/campaign-analysis')return authJSON(await analysis.list(url.searchParams.get('account'),url.searchParams.get('campaign')));

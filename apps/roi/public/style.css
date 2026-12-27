@@ -236,3 +236,48 @@ button.campaign-cpa-value,button.campaign-cpa-indicator{cursor:pointer}button.ca
 #campaign-alert-list a{display:grid;gap:4px;padding:12px 0;border-top:1px solid var(--line);color:var(--navy)}
 #campaign-alert-list a:hover strong{text-decoration:underline}
 #campaign-alert-list small{color:var(--muted);white-space:pre-line}
+#placement-detail .roi-grid-scroll table {
+  table-layout: auto;
+  width: max-content;
+  min-width: 100%;
+}
+#placement-detail .roi-grid-scroll th:first-child {
+  box-sizing: border-box;
+  width: 7.5em;
+  min-width: 0;
+  max-width: 7.5em;
+  white-space: normal;
+}
+@media (max-width: 600px) {
+  #placement-detail {
+    box-sizing: border-box;
+    max-width: calc(100vw - 16px);
+  }
+  #placement-detail .roi-grid-scroll th:first-child {
+    width: 6.5em;
+    max-width: 6.5em;
+    padding-inline: 6px;
+    font-size: 12px;
+  }
+  #placement-detail-period {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    align-items: end;
+  }
+  #placement-detail-period label {
+    display: grid;
+    gap: 3px;
+    min-width: 0;
+  }
+  #placement-detail-period select,
+  #placement-detail-period input,
+  #placement-detail-period button {
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    margin: 0;
+    min-height: 40px;
+    padding-inline: 6px;
+  }
+}

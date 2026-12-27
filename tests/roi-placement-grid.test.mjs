@@ -35,6 +35,17 @@ test('placement grid API reads daily cache with network deductions and isolates 
   assert.equal((await api(request('/placement-grid?'+new URLSearchParams({account,campaign:'12',end:range.end})),reader)).status,403);
   assert.equal((await api(request('/placement-grid/ensure',{account,campaign,end:range.end}),reader)).status,403);assert.equal((await api(request('/placement-grid/ensure',{account,campaign,end:range.end},'https://evil.test'))).status,403);
   assert.equal((await api(request('/placement-grid?'+new URLSearchParams({account,campaign,end:'bad'})))).status,400);
+  const detailParams=new URLSearchParams({account,campaign,start:dates[0],end:dates[1],key:'web:portal.com'});
+  const detailResponse=await api(request('/placement-detail?'+detailParams),reader);
+  assert.equal(detailResponse.status,200);
+  const detail=await detailResponse.json();
+  assert.equal(detail.days.length,2);
+  assert.equal(detail.total.cost,20);
+  assert.equal(detail.days[0].row.roi,null);
+  assert.ok(Math.abs(detail.days[1].row.profit-7.86)<1e-9);
+  assert.ok(!JSON.stringify(detail).includes('PRIVATE_OTHER_CAMPAIGN'));
+  detailParams.set('campaign','12');
+  assert.equal((await api(request('/placement-detail?'+detailParams),reader)).status,403);
   assert.equal(db.prepare('SELECT count(*) n FROM roi_placement_jobs').get().n,0);
  }finally{api.stopAuto();db.close();}
 });
