@@ -1,4 +1,10 @@
 import {campaignTypeLabel} from './campaign-report.js';
+export function defaultBudgetSchedule(now=new Date()){
+ const day=new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit'}).format(now);
+ const tomorrow=new Date(day+'T12:00:00Z');
+ tomorrow.setUTCDate(tomorrow.getUTCDate()+1);
+ return tomorrow.toISOString().slice(0,10)+'T06:00';
+}
 export function budgetEditor({api,onChanged,onOpen=()=>{},readOnly=false}){
  const $=id=>document.getElementById(id),dialog=$('budget-dialog'),form=$('budget-form');let current,quote,scope,busy=false,operation=null;
  const money=(micros,currency)=>new Intl.NumberFormat('pt-BR',{style:'currency',currency}).format(Number(micros)/1e6);
@@ -49,6 +55,7 @@ export function budgetEditor({api,onChanged,onOpen=()=>{},readOnly=false}){
  }
  $('budget-when').onchange=()=>{
   resetQuote();const later=$('budget-when').value==='later';
+  if(later&&!$('budget-date').value)$('budget-date').value=defaultBudgetSchedule();
   $('budget-date-label').hidden=!later;$('budget-date').required=later;
  };
  $('budget-date').oninput=resetQuote;
