@@ -45,19 +45,17 @@ export function createROIWarehouse(db,{now=()=>new Date().toISOString()}={}){
   }catch(error){db.exec('ROLLBACK');throw error;}
  }
  function readRates(start,end){
-  const days=daysBetween(start,end),first=shiftDay(start,-7);
-  const stored=db.prepare('SELECT day,data FROM roi_fx_days WHERE day BETWEEN ? AND ? ORDER BY day').all(first,end)
-   .map(row=>({day:row.day,quote:JSON.parse(row.data)}));
-  const rates={};
-  let latest=null,index=0;
-  for(const day of days){
-   while(index<stored.length&&stored[index].day<=day){
-    const {quote}=stored[index++];
+  const stored=db.prepare('SELECT day,data FROM roi_fx_days WHERE day BETWEEN ? AND ? ORDER BY day').all(start,end);
+  const previous=db.prepare(`SELECT data FROM roi_fx_days
+   WHERE day < ? AND json_extract(data,'$.quote_date') <= day AND json_extract(data,'$.rate') > 0
+   ORDER BY json_extract(data,'$.quote_date') DESC, day DESC LIMIT 1`).get(start);
+  const rates={};let latest=previous?JSON.parse(previous.data):null,index=0;
+  for(const day of daysBetween(start,end)){
+   if(stored[index]?.day===day){
+    const quote=JSON.parse(stored[index++].data);
     if(Number.isFinite(quote.rate)&&quote.rate>0&&quote.quote_date<=day&&(!latest||quote.quote_date>=latest.quote_date))latest=quote;
    }
-   const exact=stored[index-1];
-   if(exact?.day===day)rates[day]=exact.quote;
-   else if(latest&&latest.quote_date>=shiftDay(day,-7))rates[day]={...latest,previous_day:true,cached:true};
+   if(latest)rates[day]=latest.quote_date===day?latest:{...latest,previous_day:true,cached:true};
   }
   return rates;
  }

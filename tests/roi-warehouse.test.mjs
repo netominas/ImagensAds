@@ -95,7 +95,7 @@ test('ROI uses the last stored PTAX provisionally until the daily quote arrives'
   assert.equal(provisional.totals.revenue,2*prior.rate);
   assert.ok(provisional.warnings.some(warning=>warning.includes('Conversão provisória')));
   assert.equal(store.readRates(friday,friday)[friday],undefined);
-  assert.equal(store.readRates('2026-11-21','2026-11-21')['2026-11-21'],undefined);
+  assert.deepEqual(store.readRates('2026-12-30','2026-12-30')['2026-12-30'],{...prior,cached:true});
 
   const published={rate:5.7,quote_date:monday,previous_day:false};
   store.saveRates({[monday]:published});
