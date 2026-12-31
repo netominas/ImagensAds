@@ -278,6 +278,14 @@ export function createROIAPI(storage,{env=process.env,google=createGoogleAdsClie
     if(path==='/health'){if(user?.role!=='admin')return authJSON({error:'Acesso exclusivo do administrador.'},403);return authJSON({configuration:await health.configuration(),history:health.history(),running:health.history().find(r=>r.status==='running')||null});}
     if(path==='/health/run'){if(user?.role!=='admin')return authJSON({error:'Acesso exclusivo do administrador.'},403);return authJSON(health.get(url.searchParams.get('id')));}
     if(path==='/account-activity'){if(user?.role!=='admin')return authJSON({error:'Acesso exclusivo do administrador.'},403);return authJSON(accountActivity.read((await catalog()).accounts));}
+    if(path==='/site-push'){
+     if(user?.role!=='admin')return authJSON({error:'Acesso exclusivo do administrador.'},403);
+     const data=warehouse.meta('catalog')||{accounts:[],networks:[]},params=url.searchParams;
+     const scope=scopeFrom({start:params.get('start'),end:params.get('end'),accounts:(params.get('accounts')||'').split(','),networks:(params.get('networks')||'').split(',')},data);
+     const site=params.get('site');
+     if(!site||site.length>253)throw new AdsError('Selecione um site.',{status:400});
+     return authJSON(push.siteSummary(scope,site,databaseReport(scope).result,data.networks.filter(n=>scope.networks.includes(n.id))));
+    }
     if(path==='/push'){
      if(user?.role!=='admin')return authJSON({error:'Acesso exclusivo do administrador.'},403);
      return authJSON(push.report(Object.fromEntries(url.searchParams)));

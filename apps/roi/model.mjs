@@ -30,7 +30,9 @@ export function revenueFacts(report,network,keyName='utm_campaign',mediumKey){
   if(!utm||['(not set)','(Not applicable)','/empty/'].includes(utm))continue;
   const revenue=Number(r['Column.AD_EXCHANGE_LINE_ITEM_LEVEL_REVENUE']),impressions=Number(r['Column.AD_EXCHANGE_LINE_ITEM_LEVEL_IMPRESSIONS']);
   if(!Number.isFinite(revenue)||!Number.isFinite(impressions))throw Error('Métricas de receita inválidas.');
-  output.push({date:r['Dimension.DATE'],site:site(String(r['Dimension.DOMAIN']||'')),utm,...(mediumKey?{medium:String(r[mediumColumn]||'')}:{}),network:network.id,network_name:network.name,currency:network.currency,timezone:network.timezone,revenue:revenue/1e6,impressions,clicks:optionalMetric(r,'AD_EXCHANGE_LINE_ITEM_LEVEL_CLICKS'),ecpm:optionalMetric(r,'AD_EXCHANGE_LINE_ITEM_LEVEL_AVERAGE_ECPM',true),cpc:optionalMetric(r,'AD_EXCHANGE_COST_PER_CLICK',true),programmatic_responses:optionalMetric(r,'PROGRAMMATIC_RESPONSES_SERVED'),eligible_requests:optionalMetric(r,'TOTAL_PROGRAMMATIC_ELIGIBLE_AD_REQUESTS')});
+  const domain=String(r['Dimension.DOMAIN']||'').trim().toLowerCase(),root=site(domain);
+  const reportedHost=root&&domain.endsWith('.'+root)&&!domain.startsWith('www.')?domain:null;
+  output.push({date:r['Dimension.DATE'],site:root,...(reportedHost?{reported_host:reportedHost}:{}),utm,...(mediumKey?{medium:String(r[mediumColumn]||'')}:{}),network:network.id,network_name:network.name,currency:network.currency,timezone:network.timezone,revenue:revenue/1e6,impressions,clicks:optionalMetric(r,'AD_EXCHANGE_LINE_ITEM_LEVEL_CLICKS'),ecpm:optionalMetric(r,'AD_EXCHANGE_LINE_ITEM_LEVEL_AVERAGE_ECPM',true),cpc:optionalMetric(r,'AD_EXCHANGE_COST_PER_CLICK',true),programmatic_responses:optionalMetric(r,'PROGRAMMATIC_RESPONSES_SERVED'),eligible_requests:optionalMetric(r,'TOTAL_PROGRAMMATIC_ELIGIBLE_AD_REQUESTS')});
  }return output;
 }
 export function reconcile(costs,revenues,rates,rules=[],{partial=false,coverageFor=null}={}){

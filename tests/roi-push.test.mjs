@@ -50,6 +50,16 @@ test('Push reads historical GAM facts and replaces them with exact medium result
   assert.equal(updated.rows[0].gross,10);
   assert.equal(updated.rows[0].revenue,7.6);
   assert.equal(updated.rows[0].impressions,40);
+  const site='cidadeinternet.com.br',paid={site,comparable:true,cost:50,revenue:100,gam_original:[]};
+  const summarize=()=>push.siteSummary(scope,site,{rows:[paid]},[network]);
+  assert.equal(summarize().combined,107.6);
+  assert.ok(Math.abs(summarize().roi-1.152)<1e-9);
+  assert.equal(summarize().partial,false);
+  paid.gam_original=[{date:day,network:network.id,site,utm}];
+  assert.equal(summarize().overlap,true);
+  assert.equal(summarize().combined,100);
+  assert.equal(push.siteSummary(scope,'tec.'+site,{rows:[paid]},[network]).roi,null);
+  assert.equal(requests,1);
   assert.equal(warehouse.read({...scope,accounts:[],networks:['1234']}).revenue_records,1);
  }finally{db.close();}
 });

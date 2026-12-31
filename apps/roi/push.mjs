@@ -27,20 +27,20 @@ export function createPushReport(db,{warehouse,admanager,networks,deductions}){
   WHERE kind=? AND source=? AND day BETWEEN ? AND ?
     AND (kind='gam-push' OR lower(json_extract(data,'$.utm')) GLOB 'welc_*' OR lower(json_extract(data,'$.utm')) GLOB 'broad_*')
   ORDER BY day,ordinal`);
- function report(input){
+ function report(input,{selection=networks(),accept=()=>true}={}){
   const {start,end}=range(input),rates=warehouse.readRates(start,end),config=deductions.read(),rows=new Map(),coverage=[];
   const taxOnRevenue=config.enabled&&config.tax_enabled&&config.tax_percent>0&&config.tax_base==='revenue';
   const taxPending=config.enabled&&config.tax_enabled&&config.tax_percent>0&&config.tax_base==='profit';
-  for(const network of networks()){
+  for(const network of selection){
    const exact=warehouse.sourceDays('gam-push',network.id,start,end),covered=new Set(exact.filter(day=>day.collected_at).map(day=>day.day));
    const regular=warehouse.sourceDays('gam',network.id,start,end);
    coverage.push({name:network.name,days:new Set([...covered,...regular.filter(day=>day.collected_at).map(day=>day.day)]).size,exactDays:covered.size,
-    error:exact.find(day=>day.error)?.error||null,exactAt:exact.map(day=>day.collected_at).filter(Boolean).sort().at(-1)||null});
+    stale:exact.some(d=>d.error)||regular.some(d=>!covered.has(d.day)&&d.error),error:exact.find(day=>day.error)?.error||null,exactAt:exact.map(day=>day.collected_at).filter(Boolean).sort().at(-1)||null});
    for(const kind of ['gam','gam-push'])for(const record of facts.all(kind,network.id,start,end)){
     const fact=JSON.parse(record.data);
     if(kind==='gam'&&covered.has(fact.date))continue;
     const push=classifyPush(fact.utm,fact.medium);
-    if(!push)continue;
+    if(!push||!accept(fact))continue;
     const key=JSON.stringify([fact.date,fact.site,push.provider,push.type,fact.utm]);
     if(!rows.has(key))rows.set(key,{date:fact.date,site:fact.site,campaign:fact.utm,provider:push.provider,type:push.type,mediums:new Set(),inferred:false,impressions:0,gross:0,revenue:0,provisional:false});
     const row=rows.get(key);
@@ -54,6 +54,27 @@ export function createPushReport(db,{warehouse,admanager,networks,deductions}){
    }
   }
   return {rows:[...rows.values()].map(row=>({...row,mediums:[...row.mediums].sort()})),coverage,job,taxPending,deductions:config.enabled};
+ }
+ function siteSummary(scope,site,campaignReport,selection){
+  const linked=campaignReport.rows.filter(row=>row.site===site&&row.comparable);
+  const identity=f=>JSON.stringify([f.date,f.network,f.site,f.utm]);
+  const counted=new Set(linked.flatMap(row=>(row.gam_original||[]).map(identity)));
+  let overlap=false;
+  const push=report(scope,{selection,accept:fact=>{
+   if((fact.reported_host||fact.site)!==site)return false;
+   if(counted.has(identity(fact))){overlap=true;return false;}
+   return true;
+  }});
+  const dayCount=(Date.parse(scope.end)-Date.parse(scope.start))/86400000+1;
+  const partial=push.coverage.some(n=>n.exactDays<dayCount||n.stale);
+  const covered=push.coverage.length>0&&push.coverage.every(n=>n.days===dayCount);
+  const known=covered&&push.rows.every(row=>Number.isFinite(row.revenue))&&(!push.taxPending||!push.rows.length);
+  const revenue=known?push.rows.reduce((sum,row)=>sum+row.revenue,0):null;
+  const cost=linked.reduce((sum,row)=>sum+row.cost,0);
+  const combined=linked.length&&known?linked.reduce((sum,row)=>sum+row.revenue,revenue):null;
+  const profit=combined===null?null:combined-cost;
+  return {revenue,combined,profit,roi:profit!==null&&cost>0?profit/cost:null,partial,overlap,
+   provisional:push.rows.some(r=>r.provisional),taxPending:push.taxPending&&push.rows.length>0};
  }
  async function collect(selection,start,end){
   let successful=0;
@@ -84,5 +105,5 @@ export function createPushReport(db,{warehouse,admanager,networks,deductions}){
   void collect(selection,start,end).catch(()=>{job={running:false,start,end,message:'Não foi possível concluir a consulta ao GAM.'};});
   return job;
  }
- return {async importNetwork(network,start,end){if(job?.running)throw new AdsError('Já existe uma coleta deste relatório em andamento.',{status:409});job={running:true,start,end};await collect([network],start,end);const days=warehouse.sourceDays('gam-push',network.id,start,end);if(days.some(d=>d.error)||!days.length)throw new AdsError(days.find(d=>d.error)?.error||'Coleta não concluída.',{status:422});},report,refresh,activeJobs:()=>job?.running?1:0};
+ return {async importNetwork(network,start,end){if(job?.running)throw new AdsError('Já existe uma coleta deste relatório em andamento.',{status:409});job={running:true,start,end};await collect([network],start,end);const days=warehouse.sourceDays('gam-push',network.id,start,end);if(days.some(d=>d.error)||!days.length)throw new AdsError(days.find(d=>d.error)?.error||'Coleta não concluída.',{status:422});},report,siteSummary,refresh,activeJobs:()=>job?.running?1:0};
 }

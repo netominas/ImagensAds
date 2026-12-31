@@ -383,7 +383,26 @@ function renderNetworks(){
 $('accounts-refresh').onclick=async()=>{const button=$('accounts-refresh');button.disabled=true;$('settings-message').textContent='Buscando contas e MCCs no Google Ads…';try{const data=await api('/catalog/refresh',{}),selected={accounts:selectValues('accounts'),networks:selectValues('networks')};applyCatalog(data,selected);await loadAccountActivity(true);$('settings-message').textContent=data.accounts.length+' conta(s) e '+(data.managers||[]).length+' MCC(s) identificadas. Marque as novas contas para incluí-las nas próximas coletas.'+(data.warnings?.length?' Avisos: '+data.warnings.join(' '):'');}catch(error){$('settings-message').textContent=error.message;}finally{button.disabled=false;}};
 $('networks-refresh').onclick=async()=>{const button=$('networks-refresh');button.disabled=true;$('networks-message').textContent='Consultando conexões no Ad Manager…';try{const data=await api('/networks/refresh',{}),selected={accounts:selectValues('accounts'),networks:selectValues('networks')};applyCatalog(data,selected);renderNetworks();$('networks-message').textContent=data.networks.length+' rede(s) identificada(s). A seleção das coletas foi preservada.';}catch(error){$('networks-message').textContent=error.message;}finally{button.disabled=false;}};
 $('networks-configure').onclick=()=>{if(!state.catalog)return;applyCatalog(state.catalog,state.catalog.settings);selectDatabase();navigate('/apps/roi/configuracoes');$('scope').open=true;$('scope').scrollIntoView({behavior:'smooth',block:'start'});};
-function render(){readView();renderDeductionNote();renderCampaignDetail();renderCampaignNav();paymentsUI.show(state.view==='payments');healthUI.show(state.view==='health',state.catalog);if(state.view==='health'){quickROI.close();recentUI.close();showReportNotices([]);return;}if(state.view==='payments'){quickROI.close();recentUI.close();notices();return;}if(state.view==='settings'){quickROI.close();recentUI.close();showReportNotices([]);void loadAccountActivity().catch(error=>{$('settings-message').textContent=error.message;});return;}if(state.view==='networks'){quickROI.close();recentUI.close();renderNetworks();notices();return;}renderMetrics();renderTable();renderLinks();notices();}
+let pushScope='',pushRun=null;
+function renderSitePush(){
+ const site=$('site').value,run=state.run,box=$('site-push-summary');
+ const show=viewer.role==='admin'&&site&&site!=='Sem site identificado'&&['campaigns','site-daily'].includes(state.view)&&run?.database&&!scopeChanged();
+ box.hidden=!show;
+ if(!show){pushScope='';pushRun=null;return;}
+ const params=new URLSearchParams({site,start:run.start,end:run.end,accounts:run.config.accounts.join(','),networks:run.config.networks.join(',')});
+ const key=params.toString();
+ if(pushScope===key&&pushRun===run)return;
+ pushScope=key;pushRun=run;
+ const values=$('site-push-values'),note=$('site-push-status');
+ values.replaceChildren();note.textContent='Carregando receita de Push…';
+ api('/site-push?'+params).then(result=>{
+  if(pushScope!==key||pushRun!==run)return;
+  const metrics=[['Receita adicional de Push',money(result.revenue)],['Receita com Push',money(result.combined)],['Lucro com Push',money(result.profit)],['ROI geral com Push',pct(result.roi)]];
+  for(const [label,value] of metrics){const card=document.createElement('div'),name=document.createElement('small'),amount=document.createElement('strong');name.textContent=label;amount.textContent=value;card.append(name,amount);values.append(card);}
+  note.textContent=['Base: campanhas conciliadas do site. O ROI considera o custo do Google Ads. Custos de envio de Push não são informados.',result.partial?'Cobertura parcial de Push no período.':'',result.overlap?'Receitas já vinculadas às campanhas foram excluídas da parcela adicional.':'',result.provisional?'Câmbio provisório.':'',result.taxPending?'Imposto sobre lucro pendente para Push.':''].filter(Boolean).join(' ');
+ }).catch(error=>{if(pushScope===key&&pushRun===run){note.textContent=error.message;pushRun=null;}});
+}
+function render(){readView();renderSitePush();renderDeductionNote();renderCampaignDetail();renderCampaignNav();paymentsUI.show(state.view==='payments');healthUI.show(state.view==='health',state.catalog);if(state.view==='health'){quickROI.close();recentUI.close();showReportNotices([]);return;}if(state.view==='payments'){quickROI.close();recentUI.close();notices();return;}if(state.view==='settings'){quickROI.close();recentUI.close();showReportNotices([]);void loadAccountActivity().catch(error=>{$('settings-message').textContent=error.message;});return;}if(state.view==='networks'){quickROI.close();recentUI.close();renderNetworks();notices();return;}renderMetrics();renderTable();renderLinks();notices();}
 function showRun(run,applyScope=false){
  state.run=run;state.archive=!run.database;$('history').value=state.archive?run.id:'database';const r=run.result;if(!r)return;
  if(applyScope){const same=$('start').value===run.start&&$('end').value===run.end;$('start').value=run.start;$('end').value=run.end;if(!same)$('period').value='custom';for(const field of ['accounts','networks'])for(const option of $(field).options)option.selected=run.config[field].includes(option.value);}
